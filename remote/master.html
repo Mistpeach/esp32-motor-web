@@ -1,0 +1,76 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1a1a2e">
+<title>远程主控 · motor-controler</title>
+<link rel="stylesheet" href="../css/styles.css?v=15">
+</head>
+<body class="pageBody" data-page="remote-master">
+
+<header id="toolbar">
+  <a class="toolBtn homeLink" href="../index.html">← 首页</a>
+  <span class="pageTitle">远程主控</span>
+  <span id="relayBadge" class="badge off">中继未连接</span>
+  <span class="grow"></span>
+  <a class="gh-link gh-in-toolbar" href="https://github.com/" target="_blank" rel="noopener" title="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"></path></svg></a>
+</header>
+
+<main class="pageMain center">
+  <section class="remoteCard waveRemoteCard">
+    <h2>加入房间</h2>
+    <p class="muted small">对方打开“远程被控”并创建房间，把 8 位房号给你。中继服务器由你自己部署，双方填写同一个地址。</p>
+
+    <div class="remoteJoinRow">
+      <label class="fieldLabel" for="relayUrl">中继服务器</label>
+      <input id="relayUrl" type="text" autocomplete="off">
+    </div>
+
+    <div class="remoteJoinRow">
+      <label class="fieldLabel" for="roomCode">房号</label>
+      <input id="roomCode" type="text" inputmode="numeric" maxlength="8" autocomplete="off">
+      <button id="btnJoin" class="btn primary">加入</button>
+      <button id="btnLeave" class="btn danger" disabled>离开</button>
+    </div>
+
+    <div class="remoteStats">
+      <span>被控设备 <b id="remoteDevice">未加入</b></span>
+      <span>远端上限 <b id="remoteMax">-</b> SPM</span>
+      <span>延迟 <b id="latency">-</b></span>
+    </div>
+
+    <div id="remoteEstop" class="warn hidden">对方已急停，等待对方解除。</div>
+
+    <div class="waveSelectRow">
+      <label for="masterWave">波形</label>
+      <select id="masterWave"></select>
+      <span id="masterWaveMeta" class="waveMeta"></span>
+    </div>
+
+    <div class="wavePreviewBox">
+      <canvas id="masterPreview"></canvas>
+      <div id="masterPlayState" class="wavePlayState">未播放</div>
+    </div>
+
+    <div class="settingsRow">
+      <span>强度</span>
+      <input id="masterIntensity" type="range" min="0" max="100" step="1" value="80">
+      <span id="masterIntensityVal" class="num">80%</span>
+    </div>
+
+    <div class="btnRow">
+      <button id="btnTry" class="btn primary" disabled>试听 2 周期</button>
+      <button id="btnLoop" class="btn primary" disabled>循环</button>
+      <button id="btnStop" class="btn danger" disabled>停止</button>
+      <button id="btnEstop" class="btn danger" disabled>急停 E-STOP</button>
+    </div>
+
+    <pre id="remoteLog" class="log remoteLog"></pre>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+<script src="../js/bundle.js?v=15"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "motor-controler 脚本节奏上位机",
+  "short_name": "motor-controler",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0f16",
+  "theme_color": "#0b0f16",
+  "description": "Funscript / CSV / 波形 → 设备速率（SPM）的 Web 上位机"
+}

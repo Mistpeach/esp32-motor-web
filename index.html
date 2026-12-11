@@ -1,0 +1,194 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#1a1a2e">
+<title>motor-controler · 控制终端</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a1a2e'/%3E%3Cpath d='M12 40 L24 24 L36 40 L52 16' fill='none' stroke='%23a855f7' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/styles.css?v=15">
+</head>
+<body class="homeBody" data-page="home">
+
+<a class="gh-link gh-fixed" href="https://github.com/" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+  <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"></path></svg>
+</a>
+
+<div class="hero">
+  <h1>Motor-Controler</h1>
+  <p>电机控制终端</p>
+
+  <div class="btn-group">
+    <a class="btn-hero primary" href="player/index.html">🎬 脚本播放器</a>
+    <a class="btn-hero primary" href="wave/index.html">🌊 波形控制器</a>
+    <a class="btn-hero primary" href="editor/index.html">✏️ 波形编辑器</a>
+    <button class="btn-hero primary" onclick="openRemote()">📡 远程控制</button>
+  </div>
+
+  <div class="btn-group" style="margin-top:12px;">
+    <a class="btn-hero" href="manual/index.html">🕹 手动测试</a>
+    
+    <button class="btn-hero" onclick="openHelp()">📖 使用说明</button>
+  </div>
+
+  <p class="hero-foot">
+    ©Copyright:Yumfish(Github-Mistpeach)
+  </p>
+    <p class="hero-foot">
+    Powered By:CloudFlare
+  </p>
+</div>
+
+<div id="ageOvl" class="ageOvl open">
+  <div class="ageBox">
+    <div class="ageHead">18+ 内容提示</div>
+    <div class="ageBody">
+      <p>本页面涉及成人向设备控制内容，仅限 <b>18 岁及以上成年人</b> 使用。</p>
+      <p>请确认你已满 18 岁，并自愿继续。未成年人请立即关闭本页。</p>
+    </div>
+    <div class="ageActions">
+      <button id="ageNo" class="btn danger">未满 18 岁</button>
+      <button id="ageYes" class="btn primary">我已满 18 岁</button>
+    </div>
+  </div>
+</div>
+
+<div id="blockOvl" class="blockOvl">
+  <div class="blockBox">
+    <h2>未满 18 岁禁止使用</h2>
+    <p>请关闭本页面。</p>
+  </div>
+</div>
+
+<div id="remoteOvl" class="remoteOvl" onclick="if(event.target===this)closeRemote()">
+  <div class="remoteBox">
+    <div class="remoteHead"><span>📡 远程控制</span><button onclick="closeRemote()" title="关闭">×</button></div>
+    <div class="remoteBody">
+      <p class="muted small">通过公网中继连接，双方都需要联网；不是局域网直连。</p>
+      <div class="remoteChoices">
+        <a class="remoteChoice" href="remote/master.html">
+          <b>🎮 主控</b>
+          <span>我来控制对方的设备</span>
+        </a>
+        <a class="remoteChoice" href="remote/slave.html">
+          <b>📡 被控</b>
+          <span>让对方控制我的设备</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="helpOvl" class="helpOvl" onclick="if(event.target===this)closeHelp()">
+  <div class="helpBox">
+    <div class="helpHead">
+      <span>📖 使用说明</span>
+      <button onclick="closeHelp()" title="关闭">×</button>
+    </div>
+    <div class="helpBody">
+      <h4>四个入口</h4>
+      <ul>
+        <li><b>脚本播放器</b>：打开文件夹，自动识别媒体与同名脚本，播放时联动。</li>
+        <li><b>波形控制器</b>：选波形 → 调强度 → 试听/循环；不联动视频。</li>
+        <li><b>波形编辑器</b>：画波形、保存到浏览器 localStorage、导入导出 JSON。</li>
+        <li><b>手动测试</b>：直接给目标 SPM，带安全上限、停止/急停。</li>
+      </ul>
+
+      <h4>连接（播放器/波形页右上角）</h4>
+      <ul>
+        <li>点 <b>🔌 连接/配置</b>，浮窗里选 WiFi / BLE / USB。</li>
+        <li>WiFi：设备以 STA 加入你在浮窗里设置的网络，不会发 AP。填设备 IP 或 <code>tcrate.local</code>。</li>
+        <li>BLE：选 <code>TC-Rate-XXXX</code> 或 <code>LVS-Lush3</code>。</li>
+        <li>USB：桌面 Chrome/Edge 的 Web Serial。</li>
+      </ul>
+
+      <h4>安全设置（同一个浮窗的“参数配置”标签）</h4>
+      <ul>
+        <li><b>最大 SPM</b>：设备物理上限；默认 180，可按实际调低。</li>
+        <li><b>最大安全强度</b>：身体能接受的上限，例如 80%。</li>
+        <li><b>低速死区</b>：电机开始转的最低强度，例如 10%。</li>
+        <li>公式由 ESP32 执行：<code>0 → 0；x &gt; 0 → 死区 + (最大安全强度 - 死区) × x</code>。</li>
+        <li>改完安全参数/WiFi 后，点 <b>同步到下位机</b>；WiFi 变更时设备会重启。</li>
+        <li>例：80% / 10% / 脚本 80% → 66%；180 SPM 下约 119 SPM。</li>
+      </ul>
+
+      <h4>远程控制</h4>
+      <ul>
+        <li>首页 <b>📡 远程控制</b> → 选择主控或被控。</li>
+        <li>主控：填写自己的中继服务器和对方给的 8 位房号，加入后选波形、调强度、试听/循环。</li>
+        <li>被控：填写同一个中继服务器，先连接本地设备，再创建房间，把房号发给对方。</li>
+        <li>中继服务器由你自己部署；双方填写同一个地址，都要联网。</li>
+      </ul>
+
+      <h4>文件与存储</h4>
+      <ul>
+        <li>支持媒体：mp4 / mkv / webm / mov / mp3 / wav / flac 等。</li>
+        <li>支持脚本：<code>.funscript</code> 优先，其次 <code>.csv</code> / <code>.json</code>。</li>
+        <li>波形、设置存 localStorage；重要波形请用编辑器“导出”备份。</li>
+      </ul>
+
+      <h4>安全</h4>
+      <p>软件急停只是补充，必须保留 24 V 物理开关/保险丝/PTC。切后台会自动停。</p>
+    </div>
+    <div class="helpFoot">
+      <label class="helpChk"><input id="helpNoShow" type="checkbox"> 下次不再提示使用说明</label>
+      <button class="btn primary" onclick="closeHelp()">知道了</button>
+    </div>
+  </div>
+</div>
+
+<script>
+var HELP_HIDDEN = 'tcrate.helpHidden.v1';
+
+function openRemote() { document.getElementById('remoteOvl').classList.add('open'); }
+function closeRemote() { document.getElementById('remoteOvl').classList.remove('open'); }
+
+function saveHelpPref() {
+  var c = document.getElementById('helpNoShow');
+  try {
+    if (c && c.checked) localStorage.setItem(HELP_HIDDEN, '1');
+    else localStorage.removeItem(HELP_HIDDEN);
+  } catch (e) { /* ignore */ }
+}
+
+function openHelp() {
+  var c = document.getElementById('helpNoShow');
+  try { c.checked = localStorage.getItem(HELP_HIDDEN) === '1'; } catch (e) { c.checked = false; }
+  document.getElementById('helpOvl').classList.add('open');
+}
+
+function closeHelp() {
+  saveHelpPref();
+  document.getElementById('helpOvl').classList.remove('open');
+}
+
+function maybeAutoHelp() {
+  var hidden = false;
+  try { hidden = localStorage.getItem(HELP_HIDDEN) === '1'; } catch (e) { hidden = false; }
+  if (!hidden) setTimeout(openHelp, 220);
+}
+
+(function initHome() {
+  var age = document.getElementById('ageOvl');
+  var block = document.getElementById('blockOvl');
+  var no = document.getElementById('ageNo');
+  var yes = document.getElementById('ageYes');
+  var chk = document.getElementById('helpNoShow');
+  age.classList.add('open');
+  yes.addEventListener('click', function () {
+    age.classList.remove('open');
+    maybeAutoHelp();
+  });
+  no.addEventListener('click', function () {
+    age.classList.remove('open');
+    block.classList.add('open');
+  });
+  chk.addEventListener('change', saveHelpPref);
+})();
+
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') { closeHelp(); closeRemote(); }
+});
+</script>
+</body>
+</html>
