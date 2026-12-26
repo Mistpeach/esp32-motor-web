@@ -1,0 +1,151 @@
+/* AI controller */
+#aiStatusBar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 7px 14px; background: #121a2e; border-bottom: 1px solid #0f3460;
+  color: #8899aa; font-size: 12px; flex-shrink: 0;
+}
+#aiStatusBar b { color: #c0c0c0; font-weight: 500; }
+#aiStatusBar .sep { color: #44556b; }
+.aiInline { display: inline-flex; align-items: center; gap: 6px; color: #aab4c3; font-size: 12px; }
+.aiInline input { accent-color: #a855f7; }
+
+#aiMain {
+  flex: 1; min-height: 0; width: min(980px, 100%); margin: 0 auto;
+  display: flex; flex-direction: column; padding: 0 12px 10px;
+}
+#aiChat { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 4px; }
+#aiList { display: flex; flex-direction: column; gap: 10px; }
+.aiMsg { display: flex; flex-direction: column; max-width: 88%; }
+.aiMsg.user { align-self: flex-end; align-items: flex-end; }
+.aiMsg.assistant { align-self: flex-start; align-items: flex-start; }
+.aiMsg.sys { align-self: center; align-items: center; max-width: 96%; }
+.aiBubble {
+  background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+  padding: 9px 12px; color: #d8dde6; font-size: 13px; line-height: 1.75;
+  white-space: pre-wrap; word-break: break-word; max-width: 100%;
+}
+.aiMsg.user .aiBubble { background: #2a1f4a; border-color: #533483; color: #f0e9ff; }
+.aiMsg.sys .aiBubble { background: transparent; border-color: transparent; color: #7d8a9c; font-size: 12px; padding: 2px 6px; }
+.aiMeta { margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.aiCtrlBadge {
+  font-size: 11px; padding: 2px 6px; border-radius: 3px;
+  background: #16213e; border: 1px solid #2a3a55; color: #9aa8bb;
+}
+.aiCtrlBadge.ok { color: #7ee2a8; border-color: #24543b; background: #10241a; }
+.aiCtrlBadge.warn { color: #fbbf24; border-color: #6b4f16; background: #241d0e; }
+.aiCtrlBadge.err { color: #fca5a5; border-color: #6b3030; background: #241414; }
+.aiHintBadge { font-size: 11px; color: #a78bfa; }
+.aiBranches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.aiBranch {
+  border: 1px solid #0f3460; background: #1a1a2e; color: #c0c8d6;
+  border-radius: 4px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+  font-family: inherit;
+}
+.aiBranch:hover { background: #0f3460; border-color: #533483; color: #fff; }
+#aiComposer { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid #1a2740; }
+#aiComposer input { flex: 1; min-width: 0; }
+#aiComposer .btn { flex-shrink: 0; }
+#aiHint { padding: 6px 2px 0; color: #718096; }
+
+/* AI modals */
+.aiOvl {
+  position: fixed; inset: 0; z-index: 350;
+  background: rgba(0,0,0,.78);
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.aiOvl.open { display: flex; }
+.aiModal {
+  width: min(760px, 96vw); max-height: 91vh;
+  background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+  box-shadow: 0 16px 55px rgba(0,0,0,.65); overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.aiModalHead {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 11px 14px; border-bottom: 1px solid #0f3460; color: #e0e0e0; font-size: 15px;
+}
+.aiModalHead .aiX { background: none; border: none; color: #aaa; font-size: 21px; cursor: pointer; }
+.aiTabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid #0f3460; }
+.aiTabs button {
+  padding: 6px 14px; border: 1px solid #0f3460; border-bottom: none;
+  border-radius: 4px 4px 0 0; background: #1a1a2e; color: #9aa4b4;
+  cursor: pointer; font-size: 12px; font-family: inherit;
+}
+.aiTabs button.on { background: #16213e; color: #e0e0e0; border-color: #533483; }
+.aiModalBody { padding: 12px 14px; overflow-y: auto; }
+.aiPane label { display: block; color: #8899aa; font-size: 12px; margin: 9px 0 4px; }
+.aiPane input[type=text], .aiPane input[type=password], .aiPane textarea,
+.aiRoleEdit input[type=text], .aiRoleEdit textarea {
+  width: 100%; background: #101828; border: 1px solid #223550; color: #e0e0e0;
+  border-radius: 4px; padding: 7px 9px; font-size: 13px; font-family: inherit;
+  box-sizing: border-box;
+}
+.aiPane textarea, .aiRoleEdit textarea { resize: vertical; line-height: 1.7; }
+.aiRow { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.aiRow > input[type=text], .aiRow > input[type=password] { flex: 1; min-width: 160px; }
+.aiGrid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.aiGrid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.aiTestRow { margin-top: 12px; }
+.aiPreview { white-space: pre-wrap; max-height: 40vh; overflow-y: auto; background: #101828; border: 1px solid #223550; border-radius: 4px; padding: 10px; font-size: 12px; line-height: 1.7; color: #c0c8d6; margin-top: 10px; }
+.aiModalFoot {
+  display: flex; justify-content: flex-end; gap: 8px;
+  padding: 9px 14px 12px; border-top: 1px solid #0f3460;
+}
+.aiAskModal { width: min(430px, 92vw); }
+.aiAskModal .aiModalBody { color: #c0c8d6; font-size: 13px; line-height: 1.8; }
+.aiRoleModal { width: min(980px, 97vw); }
+.aiRoleWrap { display: grid; grid-template-columns: 250px 1fr; min-height: 0; overflow: hidden; }
+.aiRoleList { border-right: 1px solid #0f3460; overflow-y: auto; padding: 8px; }
+.aiRoleItem {
+  padding: 8px 9px; border: 1px solid transparent; border-radius: 4px;
+  cursor: pointer; color: #c0c8d6; font-size: 13px; margin-bottom: 4px;
+}
+.aiRoleItem:hover { background: #1a1a2e; }
+.aiRoleItem.on { background: #1a1a2e; border-color: #533483; color: #fff; }
+.aiRoleItem .aiRoleSub { color: #718096; font-size: 11px; margin-top: 2px; }
+.aiRoleEdit { padding: 10px 14px; overflow-y: auto; max-height: 76vh; }
+.aiRoleEdit .aiRoleBtns { margin-top: 12px; }
+.aiEmoji { width: 60px !important; flex: 0 0 60px !important; text-align: center; }
+#aiRState { margin-top: 8px; min-height: 18px; }
+
+@media (max-width: 760px) {
+  .aiGrid4 { grid-template-columns: 1fr 1fr; }
+  .aiRoleWrap { grid-template-columns: 1fr; }
+  .aiRoleList { max-height: 150px; border-right: none; border-bottom: 1px solid #0f3460; }
+  .aiMsg { max-width: 95%; }
+}
+
+
+/* heart rate + logs */
+.aiHrBtn {
+  border: 1px solid #3b2a4f; background: #1a1a2e; color: #d8c9f0;
+  border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer; font-family: inherit;
+}
+.aiHrBtn:hover { background: #241d36; }
+.aiHrState { color: #718096; font-size: 11px; }
+.aiHrState.on { color: #f472b6; }
+.aiHrState.warn { color: #fbbf24; }
+#aiHrNow { color: #f472b6; font-variant-numeric: tabular-nums; }
+.aiLogBody {
+  white-space: pre-wrap; word-break: break-word; max-height: 65vh; overflow-y: auto;
+  background: #0d1018; border: 1px solid #223550; border-radius: 4px;
+  padding: 10px; margin: 0; color: #aab4c3;
+  font: 11px/1.6 ui-monospace, Consolas, monospace;
+}
+
+
+/* current turn real data */
+.aiTurnModal { width: min(1040px, 97vw); }
+.aiTurnMeta { color: #8899aa; font-size: 12px; line-height: 1.7; margin-bottom: 8px; }
+.aiTurnMeta code { color: #a78bfa; background: #101828; padding: 1px 4px; border-radius: 3px; }
+
+
+/* HR debug slider */
+.aiHrDebugBar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 14px; background: #171326;
+  border-bottom: 1px solid #3b2a4f; color: #b9a7d8; font-size: 12px;
+  flex-shrink: 0;
+}
+.aiHrDebugBar input[type=range] { width: min(300px, 45vw); accent-color: #f472b6; }
+.aiHrDebugBar span:last-child { color: #f472b6; font-variant-numeric: tabular-nums; }

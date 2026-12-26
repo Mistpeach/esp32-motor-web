@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#1a1a2e">
 <title>motor-controler · 控制终端</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a1a2e'/%3E%3Cpath d='M12 40 L24 24 L36 40 L52 16' fill='none' stroke='%23a855f7' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/styles.css?v=15">
+<link rel="stylesheet" href="css/styles.css?v=27">
 </head>
 <body class="homeBody" data-page="home">
 
@@ -26,6 +26,7 @@
   </div>
 
   <div class="btn-group" style="margin-top:12px;">
+    <a class="btn-hero" href="ai/index.html">🤖 AI 控制器</a>
     <a class="btn-hero" href="manual/index.html">🕹 手动测试</a>
     
     <button class="btn-hero" onclick="openHelp()">📖 使用说明</button>
@@ -86,12 +87,13 @@
       <button onclick="closeHelp()" title="关闭">×</button>
     </div>
     <div class="helpBody">
-      <h4>四个入口</h4>
+      <h4>主要入口</h4>
       <ul>
         <li><b>脚本播放器</b>：打开文件夹，自动识别媒体与同名脚本，播放时联动。</li>
         <li><b>波形控制器</b>：选波形 → 调强度 → 试听/循环；不联动视频。</li>
         <li><b>波形编辑器</b>：画波形、保存到浏览器 localStorage、导入导出 JSON。</li>
         <li><b>手动测试</b>：直接给目标 SPM，带安全上限、停止/急停。</li>
+        <li><b>AI 控制器</b>：配置接口/密钥/角色，让 AI 通过控制块选择波形并调节强度；可连接 HRS 心率手环注入实时心率。</li>
       </ul>
 
       <h4>连接（播放器/波形页右上角）</h4>

@@ -1,0 +1,187 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1a1a2e">
+<title>AI 控制器 · motor-controler</title>
+<link rel="stylesheet" href="../css/styles.css?v=27">
+<link rel="stylesheet" href="ai.css?v=1">
+</head>
+<body class="pageBody" data-page="ai">
+
+<header id="toolbar">
+  <a class="toolBtn homeLink" href="../index.html">← 首页</a>
+  <span class="pageTitle">AI 控制器</span>
+  <button id="btnBle">🔌 连接/配置</button>
+  <span id="bleLabel" class="badge off">未连接</span>
+  <button id="btnRole">🎭 角色</button>
+  <button id="btnSettings">⚙ 设置</button>
+  <button id="btnEstop" class="danger">⛔ 急停</button>
+  <span class="grow"></span>
+  <a class="gh-link gh-in-toolbar" href="https://github.com/" target="_blank" rel="noopener" title="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"></path></svg></a>
+</header>
+
+<div id="aiStatusBar">
+  <span>设备 <b id="aiStDev">未连接</b></span>
+  <span class="sep">·</span>
+  <span>输出 <b id="aiStOut">停止</b></span>
+  <span class="sep">·</span>
+  <span>请求强度 <b id="aiStInt">0%</b></span>
+  <span class="sep">·</span>
+  <span>波形 <b id="aiStWave">—</b></span>
+  <span class="sep">·</span>
+  <span>角色 <b id="aiStRole">—</b></span>
+  <span class="sep">·</span>
+  <label class="aiInline"><input type="checkbox" id="aiCtlQuick" checked> 允许 AI 控制</label>
+  <span class="sep">·</span>
+  <button id="btnHR" class="aiHrBtn">❤️ 连接心率</button>
+  <span id="aiHrNow">--</span>
+  <span id="aiHrState" class="aiHrState">未连接</span>
+  <label class="aiInline"><input id="aiHrDebug" type="checkbox"> 调试心率</label>
+  <span class="sep">·</span>
+  <button id="btnAiLog" class="btn small">🐞 日志</button>
+  <button id="btnTurnData" class="btn small">🔎 本轮数据</button>
+</div>
+<div id="aiHrDebugBar" class="aiHrDebugBar" style="display:none">
+  <span>滑块心率</span>
+  <input id="aiHrDebugRange" type="range" min="40" max="200" step="1" value="75">
+  <span id="aiHrDebugVal">75 BPM</span>
+</div>
+
+<main id="aiMain">
+  <div id="aiChat"><div id="aiList"></div></div>
+  <div id="aiComposer">
+    <input id="aiInput" type="text" autocomplete="off" placeholder="说点什么…（回车发送）">
+    <button id="aiSend" class="btn primary">发送</button>
+    <button id="aiStop" class="btn" disabled>停止生成</button>
+  </div>
+  <div id="aiHint" class="muted small">未连接设备也能聊天，但 AI 的控制不会发到设备。接口与密钥只存本机。</div>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<!-- 设置 -->
+<div id="aiCfgOvl" class="aiOvl">
+  <div class="aiModal">
+    <div class="aiModalHead"><span>⚙ AI 控制器设置</span><button class="aiX" id="aiCfgClose">×</button></div>
+    <div class="aiTabs">
+      <button data-ai-tab="api" class="on">接口</button>
+      <button data-ai-tab="prompt">提示词</button>
+      <button data-ai-tab="control">控制</button>
+    </div>
+    <div class="aiModalBody">
+      <div class="aiPane" data-ai-pane="api">
+        <label>接口地址（不含 /chat/completions）</label>
+        <input id="aiBaseUrl" type="text" autocomplete="off">
+        <label>路径</label>
+        <input id="aiPath" type="text" autocomplete="off">
+        <label>API 密钥</label>
+        <div class="aiRow"><input id="aiApiKey" type="password" autocomplete="new-password"><label class="aiInline"><input id="aiShowKey" type="checkbox"> 显示</label></div>
+        <label>模型</label>
+        <input id="aiModel" type="text" autocomplete="off">
+        <div class="aiGrid2">
+          <div><label>请求头名称</label><input id="aiAuthHeader" type="text" autocomplete="off"></div>
+          <div><label>前缀</label><input id="aiAuthScheme" type="text" autocomplete="off"></div>
+        </div>
+        <div class="aiGrid4">
+          <div><label>temperature</label><input id="aiTemp" type="text" inputmode="decimal"></div>
+          <div><label>max_tokens</label><input id="aiMaxTokens" type="text" inputmode="numeric"></div>
+          <div><label>top_p</label><input id="aiTopP" type="text" inputmode="decimal"></div>
+          <div><label>超时 ms</label><input id="aiTimeout" type="text" inputmode="numeric"></div>
+        </div>
+        <label class="aiInline"><input id="aiStream" type="checkbox"> 流式输出</label>
+        <div class="aiRow aiTestRow"><button id="aiTestBtn" class="btn">测试连接</button><span id="aiTestMsg" class="muted small"></span></div>
+        <p class="muted small">密钥只保存在这个浏览器里，只会发给你填写的接口地址。页面是静态的，不经过本项目的服务器。</p>
+      </div>
+
+      <div class="aiPane" data-ai-pane="prompt" style="display:none">
+        <p class="muted small">下面写的内容会追加在系统契约之后、角色卡之前，原样发给模型。契约本身只读不可改。</p>
+        <label>系统级提示词补充 <span id="aiPromptCount" class="muted small"></span></label>
+        <textarea id="aiPromptExtra" rows="14"></textarea>
+        <div class="aiRow"><button id="aiPreviewPrompt" class="btn">预览完整提示词</button><span id="aiPreviewMsg" class="muted small"></span></div>
+        <pre id="aiPromptPreview" class="aiPreview" style="display:none"></pre>
+      </div>
+
+      <div class="aiPane" data-ai-pane="control" style="display:none">
+        <label class="aiInline"><input id="aiCtlEnabled" type="checkbox"> 允许 AI 控制输出</label>
+        <label class="aiInline"><input id="aiKeepRunning" type="checkbox"> 等待 AI 回复期间保持当前动作</label>
+        <p class="muted small">安全上限、死区和最大 SPM 都在 ESP32 固件里执行。请先在“连接/配置 → 参数配置”里设置并同步。</p>
+        <div class="aiRow">
+          <button id="aiCfgEstop" class="btn danger">⛔ 急停</button>
+          <button id="aiCfgResume" class="btn">解除急停</button>
+        </div>
+        <div class="aiRow">
+          <button id="aiExport" class="btn">导出对话</button>
+          <button id="aiClear" class="btn danger">清空对话</button>
+        </div>
+      </div>
+    </div>
+    <div class="aiModalFoot">
+      <button id="aiCfgCancel" class="btn">取消</button>
+      <button id="aiCfgSave" class="btn primary">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 角色 -->
+<div id="aiRoleOvl" class="aiOvl">
+  <div class="aiModal aiRoleModal">
+    <div class="aiModalHead"><span>🎭 角色</span><button class="aiX" id="aiRoleClose">×</button></div>
+    <div class="aiRoleWrap">
+      <div id="aiRoleList" class="aiRoleList"></div>
+      <div class="aiRoleEdit">
+        <div class="aiRow"><input id="aiRName" type="text" placeholder="角色名"><input id="aiREmoji" type="text" class="aiEmoji" placeholder="🙂"></div>
+        <label>背景设定</label><textarea id="aiRBackground" rows="3"></textarea>
+        <label>你扮演</label><textarea id="aiRAiRole" rows="3"></textarea>
+        <label>用户扮演</label><textarea id="aiRUserRole" rows="2"></textarea>
+        <label>补充信息与边界</label><textarea id="aiRExtra" rows="4"></textarea>
+        <div class="aiRow aiRoleBtns">
+          <button id="aiRSave" class="btn primary">保存</button>
+          <button id="aiRDup" class="btn">另存副本</button>
+          <button id="aiRUse" class="btn">使用这个角色</button>
+          <button id="aiRDel" class="btn danger">删除</button>
+        </div>
+        <div id="aiRState" class="muted small"></div>
+      </div>
+    </div>
+    <div class="aiModalFoot"><button id="aiRoleDone" class="btn primary">完成</button></div>
+  </div>
+</div>
+
+<!-- 本轮真实请求/响应 -->
+<div id="aiTurnOvl" class="aiOvl">
+  <div class="aiModal aiTurnModal">
+    <div class="aiModalHead"><span>🔎 本轮对话真实数据</span><button class="aiX" id="aiTurnClose">×</button></div>
+    <div class="aiModalBody">
+      <div id="aiTurnMeta" class="aiTurnMeta"></div>
+      <pre id="aiTurnBody" class="aiLogBody"></pre>
+    </div>
+    <div class="aiModalFoot">
+      <button id="aiTurnCopy" class="btn">复制</button>
+      <button id="aiTurnDone" class="btn primary">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 心率 / AI 日志 -->
+<div id="aiLogOvl" class="aiOvl">
+  <div class="aiModal">
+    <div class="aiModalHead"><span>🐞 运行日志</span><button class="aiX" id="aiLogClose">×</button></div>
+    <div class="aiModalBody"><pre id="aiLogBody" class="aiLogBody"></pre></div>
+    <div class="aiModalFoot"><button id="aiLogDone" class="btn primary">关闭</button></div>
+  </div>
+</div>
+
+<!-- 通用确认 -->
+<div id="aiAskOvl" class="aiOvl">
+  <div class="aiModal aiAskModal">
+    <div class="aiModalHead"><span id="aiAskTitle">确认</span></div>
+    <div class="aiModalBody"><p id="aiAskText"></p></div>
+    <div class="aiModalFoot"><button id="aiAskCancel" class="btn">取消</button><button id="aiAskOk" class="btn primary">确定</button></div>
+  </div>
+</div>
+
+<script src="../js/bundle.js?v=27"></script>
+</body>
+</html>

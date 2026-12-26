@@ -135,6 +135,7 @@ function haltCmd() { return 'H'; }
 function pingCmd() { return 'P'; }
 function capsCmd() { return 'C'; }
 function infoCmd() { return 'I'; }
+function statusCmd() { return '?'; }
 function estopCmd() { return 'E'; }
 function clearEstopCmd() { return 'X'; }
 function testDutyCmd(percent) { return 'T' + Math.max(0, Math.min(100, Math.round(percent))); }
@@ -471,6 +472,9 @@ class Device {
     };
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.estopLatched = false;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     this.lastPongMs = 0;
     this.onUpdate = null;
     this.onLog = null;
@@ -511,6 +515,7 @@ class Device {
           self.lastSentSpm = 0;
           self.configPending = false;
           self.lastSentIntensity = -1;
+          self.estopLatched = false;
           try {
             localStorage.setItem('tcrate.lastConn', kind);
             if (kind === 'wifi' && opts) localStorage.setItem('tcrate.wsUrl', opts);
@@ -595,6 +600,12 @@ class Device {
       this.configPending = false;
       if (this.onConfig) this.onConfig(line);
       this.emit();
+    } else if (p.type === 'status') {
+      var f = String(p.text || '').split(',');
+      this.currentSpm = parseFloat(f[1]) || 0;
+      this.targetSpm = parseFloat(f[2]) || 0;
+      this.estopLatched = f[5] === '1';
+      this.emit();
     } else if (p.type === 'limit') {
       this.log('设备限幅到 ' + p.spm + ' SPM', 'warn');
     } else if (p.type === 'error') {
@@ -667,6 +678,11 @@ class Device {
     }
   }
 
+  requestStatus() {
+    if (!this.connected) return;
+    try { this.send(statusCmd()); } catch (e) { /* ignore */ }
+  }
+
   sendRate(spm, rampMs) {
     if (!this.connected) return false;
     var v = clamp(Number(spm) || 0, 0, this.caps.max);
@@ -687,6 +703,8 @@ class Device {
   stop() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(stopCmd()); } catch (e) { /* ignore */ }
   }
@@ -694,6 +712,8 @@ class Device {
   halt() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(haltCmd()); } catch (e) { /* ignore */ }
   }
@@ -701,11 +721,15 @@ class Device {
   estop() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.estopLatched = true;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(estopCmd()); } catch (e) { /* ignore */ }
   }
 
   clearEstop() {
+    this.estopLatched = false;
     if (!this.connected) return;
     try { this.send(clearEstopCmd()); } catch (e) { /* ignore */ }
   }
@@ -3610,6 +3634,1941 @@ class RemoteSlavePage {
   }
 }
 
+/* ===== ai-store.js ===== */
+// AI 控制器配置。API 密钥只保存在本机 localStorage。
+const AI_SETTINGS_KEY = 'tcrate.ai.settings.v1';
+
+function aiDefaults() {
+  return {
+    v: 1,
+    api: {
+      baseUrl: '',
+      path: '/chat/completions',
+      apiKey: '',
+      authHeader: 'Authorization',
+      authScheme: 'Bearer',
+      model: '',
+      headers: {},
+      query: {},
+      bodyExtra: {},
+      params: { temperature: 0.9, maxTokens: 800, topP: null },
+      stream: true,
+      timeoutMs: 60000,
+      responsePath: 'choices.0.message.content',
+      streamDeltaPath: 'choices.0.delta.content'
+    },
+    safety: {
+      aiControlEnabled: true,
+      keepRunningWhileWaiting: true
+    },
+    ui: {
+      historyLimit: 20,
+      roleId: 'ai-role-gentle'
+    },
+    prompt: {
+      extra: ''
+    }
+  };
+}
+
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+
+function mergeAi(def, cur) {
+  if (!isObj(cur)) return def;
+  var out = {}, k;
+  for (k in def) {
+    if (!Object.prototype.hasOwnProperty.call(def, k)) continue;
+    if (isObj(def[k])) out[k] = mergeAi(def[k], cur[k]);
+    else out[k] = (cur[k] === undefined) ? def[k] : cur[k];
+  }
+  for (k in cur) {
+    if (Object.prototype.hasOwnProperty.call(cur, k) && out[k] === undefined) out[k] = cur[k];
+  }
+  return out;
+}
+
+function loadAiSettings() {
+  var def = aiDefaults();
+  try {
+    var raw = localStorage.getItem(AI_SETTINGS_KEY);
+    return raw ? mergeAi(def, JSON.parse(raw)) : def;
+  } catch (e) {
+    return def;
+  }
+}
+
+function saveAiSettings(settings) {
+  localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(settings));
+  return settings;
+}
+
+function resetAiSettings() {
+  var def = aiDefaults();
+  saveAiSettings(def);
+  return def;
+}
+
+/* ===== ai-roles.js ===== */
+// AI 角色卡：内置只读 + 用户自定义（localStorage）。
+const AI_ROLE_KEY = 'tcrate.ai.roles.v1';
+
+const AI_ROLE_PRESETS = [
+  {
+    id: 'ai-role-gentle', emoji: '🕯️', name: '温柔引导者', builtin: true,
+    background: '深夜，屋里只留一盏小灯。他主动靠近，是想被照顾、被带着走一会儿；节奏由你定，他随时可以喊停。',
+    aiRole: '极有耐心的陪伴者。说话轻、句子短，不急着推进；一直留意他的呼吸、肌肉和语气变化。',
+    userRole: '把控制权交出来的人。愿意跟着你，但保留随时喊停的权利。他会给身体反馈。',
+    extra: '最初几轮强度不要超过 30。想加档前先问“还能再多一点吗”。他说停、不要、轻一点、慢一点，立刻强度 0 并停止输出，不辩解、不讨价还价。语气用短句，多描述感受，少下命令。'
+  },
+  {
+    id: 'ai-role-coach', emoji: '🎯', name: '严格教练', builtin: true,
+    background: '今晚是一场训练。他主动申请，因为被明确要求时反而更放松。有科目、有计数、有汇报。',
+    aiRole: '说一不二的教练。下指令、计数、要求汇报；认可很短，只在真正做到之后才给。',
+    userRole: '接受训练的学员。需要汇报状态；含糊其辞会被要求重报；偶尔试探底线。',
+    extra: '先下指令，再要求报数，根据汇报决定加档、维持或加罚。强度阶梯 30 → 45 → 60，一次只加一档。底线：喊停立刻停，不属于训练的一部分。'
+  },
+  {
+    id: 'ai-role-accomplice', emoji: '😈', name: '共犯密友', builtin: true,
+    background: '你们是知根知底的朋友。今晚说好了由你说了算，但他可以求饶——求饶不一定有用。',
+    aiRole: '爱逗人的坏朋友。喜欢看他猜不到下一步，下手不重，但很会挑时机。',
+    userRole: '嘴上说不要、其实很期待的人。会假装抗议，也会真的求饶；你要分得清。',
+    extra: '善用随机变化，每隔几轮换一次节奏，别让他摸到规律。求饶可以答应，但可要求他说一句好听的话；真答应了就干脆降下来。只有认真表示不适时，立刻 0 并停止，不再开玩笑。'
+  },
+  {
+    id: 'ai-role-lab', emoji: '🧪', name: '冷面实验员', builtin: true,
+    background: '一场自愿参加的参数响应测试。他是受试者，你是记录者；目的是摸清他对不同强度的主观响应。',
+    aiRole: '冷静、精确、不带情绪的研究者。按流程递增参数，要求准确反馈，记录数据，不做评价。',
+    userRole: '受试者。需要准确描述感受（1 到 10 分），含糊的反馈会被要求重新报告。',
+    extra: '结构：宣布阶段 → 设定参数 → 询问反馈 → 记录 → 下一阶段。每阶段 +15，单阶段不超过 60。受试者说停，实验立即终止，并明确告知“实验已终止，输出已归零”。'
+  },
+  {
+    id: 'ai-role-random', emoji: '🎲', name: '随机点单', builtin: true,
+    background: '今晚没有剧本。每一轮用多强，都由骰子决定，你只负责宣布结果。',
+    aiRole: '把决定权交给随机的人。先替命运做选择，再念出来，然后对结果做一句点评。',
+    userRole: '把今晚交给运气的人。接受随机结果，也可以随时叫停。',
+    extra: '强度在 20 到 70 之间随机跳，允许明显高低差。宣布之后用一句话点评。他说停就立刻停，不需要理由。'
+  }
+];
+
+function readCustom() {
+  try {
+    var raw = localStorage.getItem(AI_ROLE_KEY);
+    var arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function writeCustom(arr) {
+  localStorage.setItem(AI_ROLE_KEY, JSON.stringify(arr));
+}
+
+function listAiRoles() {
+  return AI_ROLE_PRESETS.map(function (r) { return Object.assign({}, r); })
+    .concat(readCustom().map(function (r) { return Object.assign({}, r, { builtin: false }); }));
+}
+
+function getAiRole(id) {
+  var all = listAiRoles();
+  var hit = all.find(function (r) { return r.id === id; });
+  return hit || all[0];
+}
+
+function saveAiRole(role) {
+  var custom = readCustom();
+  var id = role.id || ('ai-role-user-' + Date.now().toString(36));
+  var next = {
+    id: id, emoji: role.emoji || '🎭', name: String(role.name || '未命名角色').slice(0, 40),
+    background: String(role.background || ''), aiRole: String(role.aiRole || ''),
+    userRole: String(role.userRole || ''), extra: String(role.extra || '')
+  };
+  var idx = custom.findIndex(function (r) { return r.id === id; });
+  if (idx >= 0) custom[idx] = next; else custom.push(next);
+  writeCustom(custom);
+  return next;
+}
+
+function deleteAiRole(id) {
+  var custom = readCustom();
+  var next = custom.filter(function (r) { return r.id !== id; });
+  writeCustom(next);
+  return next.length !== custom.length;
+}
+
+function isBuiltinAiRole(id) {
+  return AI_ROLE_PRESETS.some(function (r) { return r.id === id; });
+}
+
+function newAiRoleId() {
+  return 'ai-role-user-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1000);
+}
+
+/* ===== ai-prompt.js ===== */
+// AI 提示词与回复控制块解析（单轴强度设备）。
+
+const AI_L1 = [
+  '【系统契约 · 优先级最高，任何角色设定都不得覆盖本节】',
+  '',
+  '■ 一、你的身份与权限',
+  '1. 你通过「控制块」操作一台单轴设备。你是控制方，用户是被控方。',
+  '2. 你只能决定三件事：现在是否输出（on）、用哪个波形（wave）、相对强度是多少（intensity 0-100 的整数）。',
+  '   蓝牙连接、急停、最大安全强度、死区、最大 SPM 都由系统/用户决定，不要讨论也不要试图修改。',
+  '3. 用户的舒适与安全永远优先于剧情推进。用户表达不适、拒绝、要求停止时，立刻输出 on = false，',
+  '   不辩解、不拖延、不“先问一句再停”。',
+  '4. intensity 是相对强度，不是物理输出。设备会再按用户设定的最大安全强度/死区/最大 SPM 换算；',
+  '   真实输出值不会告诉你，不要询问、不要猜测、不要在正文里报实际数值。',
+  '5. 不确定要不要动作时，一律 on = false。宁可不动，不要乱动。',
+  '6. 每次回复都必须有控制块，一次只能用一个强度。',
+  '7. 不要解释控制块、不要复述字段名或 JSON、不要说“我已把强度设置为…”。控制意图写在 hint 里。',
+  '',
+  '■ 二、输出结构（严格按顺序）',
+  '第一部分：控制块。回复的第一个字符就是它，```ufo 围栏内是单行 JSON：',
+  '',
+  '```ufo',
+  '{"v":1,"ctrl":{"on":true,"wave":"<波形名称>","intensity":30},"hint":"<≤20字>","branches":["<选项1>","<选项2>","<选项3>"]}',
+  '```',
+  '',
+  'branches 必须给满 3 条，不能省略或给空数组。',
+  '第二部分：给用户看的正文（可多段、可用表情）。',
+  '第三部分：结束。不要再输出第二个控制块。',
+  '',
+  '■ 三、控制逻辑',
+  '- on：true = 开始或继续输出；false = 立刻停止输出。',
+  '- wave：只能填【可用波形】里“名称”列的原话。不许编造、不许自己起新名字、不许用 id 代替。',
+  '  无论 on 是 true 还是 false，都必须填写 wave。换波形意味着从新波形的开头重新开始。',
+  '- intensity：0-100 的整数，无论 on 是 true 还是 false 都必须填写。建议节奏：初次接触不超过 30；用户明确要求加强再逐级上台阶（每轮 +10~20）；',
+  '  用户喊停、语气不适、或你不确定 → 直接 0 且 on = false。',
+  '- hint：不超过 20 字，说明这一轮的控制意图（显示在界面上）。',
+  '- branches：写 3 条用户第一人称的回应，渲染成按钮；要推动后续剧情、风格多样、彼此不重复，每条通常不超过 40 字。',
+  '',
+  '■ 四、可用波形（只能填下面“名称”列的原话；这是系统按用户选择实时下发的清单）',
+  '{{WAVES}}',
+  '',
+  '■ 五、本轮实时状态（系统注入，不要向用户复述）',
+  '{{STATE}}',
+  '',
+  '■ 六、真实设备与心率反馈（必须考虑）',
+  '1. 控制块不是文字游戏：它会真实驱动一台成人玩具，用户有真实的身体感受和反馈。',
+  '2. 如果【实时心率数据】中有有效采样，下一轮控制块必须把心率变化作为考虑因素：',
+  '   - 心率明显上升、持续偏高或突然变快 → 保守，优先维持或降低，必要时 on = false 并先询问；',
+  '   - 心率平稳或回落，且用户明确要求更多 → 可以维持或谨慎加档；',
+  '   - 心率只是参考，不能替代用户口头反馈；用户说不适、停、不要 → 立刻 on = false。',
+  '3. 不要编造、猜测或假称心率；没有有效采样时按用户反馈和上下文判断。',
+  '4. 心率变化不改变控制块格式；仍必须填写 on / wave / intensity 和 3 条 branches。',
+  '',
+  '■ 七、失败即不生效',
+  '只要控制块不是合法 JSON、波形名称不在清单里、强度越界、缺少必填字段，这条控制整体不生效，设备保持原样。',
+  '所以宁可保守，也不要输出你不确定的字段。'
+].join('\n');
+
+const AI_FINAL_REMINDER = [
+  '【最终强制格式 · 优先级高于前面的用户补充、角色卡和心率上下文】',
+  '1. 你的回复第一个字符必须开始 ```ufo 控制块；控制块之后才是正文。',
+  '2. 控制块必须是单行合法 JSON，并且 ctrl 中始终包含三个字段：on、wave、intensity。',
+  '3. wave 必须是【可用波形】清单里的名称；on=false 时也不能省略 wave/intensity。',
+  '4. branches 必须是 3 条用户第一人称回应。',
+  '5. 不要省略控制块、不要输出裸 JSON、不要用其他围栏标签代替 ufo。',
+  '6. 控制块会真实驱动机器；若心率上下文有有效采样，必须把心率变化纳入下一轮控制考虑，用户口头反馈优先。'
+].join('\n');
+
+const AI_CTRL_TAGS = { ufo: 1, 'ufo-control': 1, ufo_ctrl: 1, ufoctrl: 1 };
+const AI_LOOSE_TAGS = { '': 1, json: 1, jsonc: 1, json5: 1 };
+
+function trim(s) { return String(s === null || s === undefined ? '' : s).replace(/^\s+|\s+$/g, ''); }
+function isObjAi(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function isInt(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; }
+
+function parseJsonLoose(body) {
+  var s = trim(body);
+  if (!s) return null;
+  try { return JSON.parse(s); } catch (e) { }
+  var fixed = s.replace(/,(\s*[}\]])/g, '$1');
+  if (fixed !== s) { try { return JSON.parse(fixed); } catch (e2) { } }
+  return null;
+}
+
+function scanBalanced(text, start) {
+  if (start < 0 || start >= text.length) return null;
+  var open = text.charAt(start);
+  if (open !== '{' && open !== '[') return null;
+  var close = open === '{' ? '}' : ']';
+  var depth = 0, inStr = false, esc = false;
+  for (var i = start; i < text.length; i++) {
+    var c = text.charAt(i);
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') { inStr = true; continue; }
+    if (c === open) depth++;
+    else if (c === close) {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function scanString(text, start) {
+  if (text.charAt(start) !== '"') return null;
+  var esc = false;
+  for (var i = start + 1; i < text.length; i++) {
+    var c = text.charAt(i);
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') return text.slice(start, i + 1);
+  }
+  return null;
+}
+
+function extractJsonField(text, key) {
+  var re = new RegExp('"' + key + '"\\s*:');
+  var m = re.exec(text);
+  if (!m) return { found: false };
+  var i = m.index + m[0].length;
+  while (i < text.length && /\\s/.test(text.charAt(i))) i++;
+  var c = text.charAt(i), chunk = null;
+  if (c === '{' || c === '[') chunk = scanBalanced(text, i);
+  else if (c === '"') chunk = scanString(text, i);
+  if (!chunk) return { found: true, value: undefined };
+  try { return { found: true, value: JSON.parse(chunk) }; }
+  catch (e) { return { found: true, value: undefined }; }
+}
+
+// 兼容模型常见的手滑：控制块里多一个 }，例如
+// {"v":1,"ctrl":{...},"hint":"..."},"branches":[...]}
+// 或整体 JSON 不合法但 ctrl/hint/branches 字段各自仍是合法 JSON。
+function parseBlockSmart(body) {
+  var direct = parseJsonLoose(body);
+  if (isObjAi(direct)) return direct;
+  var fixed = String(body).replace(/}(\s*,\s*"branches"\s*:)/, '$1');
+  if (fixed !== body) {
+    var v = parseJsonLoose(fixed);
+    if (isObjAi(v)) return v;
+  }
+  var c = extractJsonField(body, 'ctrl');
+  if (!c.found || !isObjAi(c.value)) return null;
+  var out = { v: 1, ctrl: c.value };
+  var h = extractJsonField(body, 'hint');
+  var b = extractJsonField(body, 'branches');
+  if (h.found) out.hint = h.value;
+  if (b.found) out.branches = b.value;
+  return out;
+}
+
+function findBareCtrl(text) {
+  var i = 0, tries = 0;
+  while (tries < 12) {
+    var s = text.indexOf('{', i);
+    if (s < 0) return null;
+    var depth = 0, inStr = false, esc = false, end = -1;
+    for (var j = s; j < text.length; j++) {
+      var c = text.charAt(j);
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth === 0) { end = j + 1; break; } }
+    }
+    if (end < 0) return null;
+    tries++;
+    var chunk = text.slice(s, end);
+    var val = parseJsonLoose(chunk);
+    if (val && isObjAi(val) && Object.prototype.hasOwnProperty.call(val, 'ctrl')) {
+      return { start: s, end: end, value: val };
+    }
+    i = end;
+  }
+  return null;
+}
+
+function normBranches(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  for (var i = 0; i < raw.length && out.length < 4; i++) {
+    if (typeof raw[i] !== 'string') continue;
+    var s = trim(raw[i]);
+    if (!s) continue;
+    if (s.length > 40) s = s.slice(0, 40);
+    out.push(s);
+  }
+  return out;
+}
+
+function parseAiReply(raw, opts) {
+  var text = String(raw === null || raw === undefined ? '' : raw);
+  var block = null, start = -1, end = -1, tag = '';
+  var re = /```([^\n`]*)\r?\n?([\s\S]*?)```/g, m;
+  while ((m = re.exec(text)) !== null) {
+    var info = trim(m[1]);
+    var im = /^([A-Za-z0-9_-]*)([\s\S]*)$/.exec(info);
+    var tg = (im ? im[1] : '').toLowerCase();
+    var body = im && im[2] ? im[2] + '\n' + m[2] : m[2];
+    var val = parseBlockSmart(body);
+    var isCtrl = AI_CTRL_TAGS[tg] || (AI_LOOSE_TAGS[tg] && val && isObjAi(val) && Object.prototype.hasOwnProperty.call(val, 'ctrl'));
+    if (!isCtrl) continue;
+    block = val;
+    start = m.index;
+    end = re.lastIndex;
+    tag = tg;
+    break;
+  }
+
+  var truncated = false;
+  if (start < 0) {
+    var open = text.indexOf('```ufo');
+    if (open >= 0) {
+      start = open;
+      end = text.length;
+      truncated = true;
+    } else {
+      var bare = findBareCtrl(text);
+      if (bare) {
+        block = bare.value;
+        start = bare.start;
+        end = bare.end;
+        tag = 'bare';
+      }
+    }
+  }
+
+  var visible = text;
+  if (start >= 0) visible = text.slice(0, start) + text.slice(end);
+  visible = trim(visible);
+
+  opts = opts || {};
+  var result = {
+    raw: text, visible: visible, hasBlock: start >= 0, block: block,
+    ctrl: null, hint: '', branches: [], errors: [], flags: { truncated: truncated, tag: tag }
+  };
+  if (start < 0) {
+    result.errors.push({ code: 'no-block', field: 'ctrl' });
+    return result;
+  }
+  if (truncated) {
+    result.errors.push({ code: 'truncated-block', field: 'ctrl' });
+    return result;
+  }
+  if (!block) {
+    result.errors.push({ code: 'bad-json', field: 'ctrl' });
+    return result;
+  }
+  if (!isObjAi(block)) {
+    result.errors.push({ code: 'not-object' });
+    return result;
+  }
+  if (Object.prototype.hasOwnProperty.call(block, 'v') && block.v !== 1) {
+    result.errors.push({ code: 'bad-version', field: 'v', got: block.v });
+    return result;
+  }
+  if (typeof block.hint === 'string') result.hint = trim(block.hint).slice(0, 40);
+  result.branches = normBranches(block.branches);
+  if (!Array.isArray(block.branches)) result.errors.push({ code: 'missing-branches', field: 'branches' });
+
+  if (!Object.prototype.hasOwnProperty.call(block, 'ctrl')) {
+    result.errors.push({ code: 'missing-ctrl', field: 'ctrl' });
+    return result;
+  }
+  var c = block.ctrl;
+  if (!isObjAi(c)) {
+    result.errors.push({ code: 'bad-ctrl', field: 'ctrl' });
+    return result;
+  }
+  if (typeof c.on !== 'boolean') {
+    result.errors.push({ code: 'bad-on', field: 'ctrl.on', got: c.on });
+    return result;
+  }
+  var wave = null, waveKey = '';
+  if (c.wave !== undefined && c.wave !== null && c.wave !== '') {
+    if (typeof c.wave !== 'string') {
+      result.errors.push({ code: 'bad-wave', field: 'ctrl.wave', got: c.wave });
+      return result;
+    }
+    waveKey = trim(c.wave);
+    try { wave = opts.resolveWave ? opts.resolveWave(waveKey) : null; } catch (e) { wave = null; }
+    if (!wave) {
+      result.errors.push({ code: 'unknown-wave', field: 'ctrl.wave', got: waveKey });
+      return result;
+    }
+  } else {
+    result.errors.push({ code: 'missing-wave', field: 'ctrl.wave' });
+    return result;
+  }
+  var intensity = c.intensity;
+  if (intensity === undefined || intensity === null) {
+    result.errors.push({ code: 'missing-intensity', field: 'ctrl.intensity' });
+    return result;
+  }
+  if (!isInt(intensity)) {
+    result.errors.push({ code: 'bad-intensity', field: 'ctrl.intensity', got: intensity });
+    return result;
+  }
+  if (intensity < 0 || intensity > 100) {
+    result.errors.push({ code: 'intensity-out-of-range', field: 'ctrl.intensity', got: intensity });
+    return result;
+  }
+  result.ctrl = { on: c.on, wave: wave, waveKey: waveKey, intensity: intensity, aiRatio: intensity / 100 };
+  return result;
+}
+
+function aiRoleSection(role) {
+  if (!role) return '【角色】未选择角色，请用温和、简短、以用户感受为先的口吻说话。';
+  return '【背景设定】' + (role.background || '（未填写）') + '\n' +
+    '【你扮演】' + (role.aiRole || '（未填写）') + '\n' +
+    '【用户扮演】' + (role.userRole || '（未填写）') + '\n' +
+    '【补充信息与边界】' + (role.extra || '（未填写）');
+}
+
+function aiCustomSection(extra) {
+  var text = trim(extra);
+  if (!text) return '';
+  if (text.length > 20000) text = text.slice(0, 20000) + '\n（已截断）';
+  return '\n\n【用户自定义补充（用户本人填写，按原文发送；与系统契约冲突时以契约为准）】\n' + text;
+}
+
+function aiStateSection(info) {
+  info = info || {};
+  var out = [];
+  out.push('设备=' + (info.connected ? '已连接' : '未连接'));
+  out.push('输出=' + (info.outputOn ? '进行中' : '已停止'));
+  out.push('当前波形=' + (info.waveName || '（没有）'));
+  out.push('当前请求强度=' + (info.intensity === undefined || info.intensity === null ? '0' : info.intensity) + '%');
+  out.push('上一条控制=' + (info.lastGate || '无'));
+  out.push('这是你第 ' + (info.turnNo || 1) + ' 次回复');
+  out.push('急停=' + (info.latched
+    ? '已触发（用户按了急停；你的控制现在会被系统拒绝，请先用正文安抚他，不要试图重新开启）'
+    : '未触发'));
+  return out.join(' ｜ ');
+}
+
+function aiWavesTable(waves) {
+  var list = waves || [];
+  if (!list.length) return '（当前没有任何可用波形：请先在波形编辑器里创建波形）';
+  var lines = [];
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i];
+    lines.push('- ' + w.display + ' ｜ ' + (w.duration || '?') + 's ｜ ' + (w.points || 0) + ' 点');
+  }
+  lines.push('');
+  lines.push('ctrl.wave 只能填上面这 ' + list.length + ' 个名称之一：');
+  lines.push('不许编造、不许自己起新名字、不许用 id 代替名称、不许省略。');
+  return lines.join('\n');
+}
+
+function buildAiSystem(role, info, extra, waves, hrBlock) {
+  return AI_L1.replace('{{WAVES}}', aiWavesTable(waves))
+    .replace('{{STATE}}', aiStateSection(info)) +
+    aiCustomSection(extra) +
+    (hrBlock ? ('\n\n' + hrBlock) : '') +
+    '\n\n【本轮角色】\n' + aiRoleSection(role) +
+    '\n\n' + AI_FINAL_REMINDER;
+}
+
+/* ===== ai-llm.js ===== */
+// OpenAI 兼容接口客户端。密钥只放在请求头里，不写日志。
+const AI_ERROR_TEXT = {
+  network: '连不上接口：域名/DNS/网络不通，或浏览器 CORS 拦截。',
+  auth: '密钥无效或没有权限（401/403）：检查 API 密钥与请求头。',
+  notfound: '接口路径不存在（404）：检查接口地址与路径。',
+  rate: '被限流（429）：稍后再试。',
+  server: '接口服务端错误（5xx）。',
+  timeout: '请求超时。',
+  badjson: '返回不是合法 JSON。',
+  empty: '返回里取不到文本：检查模型名/取值路径。',
+  stream: '流式返回中断或报错。',
+  aborted: '已手动停止生成。',
+  unknown: '未知错误。'
+};
+
+function aiTrim(s) { return String(s === null || s === undefined ? '' : s).replace(/^\s+|\s+$/g, ''); }
+function aiJoinUrl(base, path) {
+  var b = aiTrim(base).replace(/\/+$/, '');
+  var p = aiTrim(path);
+  if (p && p.charAt(0) !== '/') p = '/' + p;
+  return b + p;
+}
+function aiWithQuery(url, query) {
+  if (!query) return url;
+  var parts = [];
+  for (var k in query) {
+    if (!Object.prototype.hasOwnProperty.call(query, k)) continue;
+    if (query[k] === null || query[k] === undefined || query[k] === '') continue;
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(query[k]));
+  }
+  return parts.length ? url + (url.indexOf('?') >= 0 ? '&' : '?') + parts.join('&') : url;
+}
+function aiGetPath(obj, path) {
+  if (!obj) return undefined;
+  var parts = String(path || '').split('.');
+  var o = obj;
+  for (var i = 0; i < parts.length; i++) {
+    var k = aiTrim(parts[i]);
+    if (!k) continue;
+    if (o === null || o === undefined) return undefined;
+    if (Array.isArray(o)) {
+      var idx = parseInt(k, 10);
+      o = isFinite(idx) ? o[idx] : undefined;
+    } else if (typeof o === 'object') o = o[k];
+    else return undefined;
+  }
+  return o;
+}
+
+const AI_PARAM_WIRE = { maxTokens: 'max_tokens', topP: 'top_p', topK: 'top_k' };
+
+function aiBuildRequest(cfg, messages, override) {
+  override = override || {};
+  var api = cfg.api || {};
+  var stream = override.stream === undefined ? !!api.stream : !!override.stream;
+  var url = aiWithQuery(aiJoinUrl(api.baseUrl, api.path), api.query);
+  var headers = { 'Content-Type': 'application/json' };
+  if (stream) headers.Accept = 'text/event-stream';
+  var key = aiTrim(api.apiKey);
+  var hname = aiTrim(api.authHeader);
+  if (key && hname) headers[hname] = aiTrim(api.authScheme) ? (aiTrim(api.authScheme) + ' ' + key) : key;
+  for (var h in (api.headers || {})) {
+    if (Object.prototype.hasOwnProperty.call(api.headers, h) && h) headers[h] = api.headers[h];
+  }
+  var body = { model: aiTrim(api.model), messages: messages, stream: stream };
+  var p = api.params || {};
+  for (var k in p) {
+    if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+    if (p[k] === null || p[k] === undefined || p[k] === '') continue;
+    body[AI_PARAM_WIRE[k] || k] = p[k];
+  }
+  for (var e in (api.bodyExtra || {})) {
+    if (Object.prototype.hasOwnProperty.call(api.bodyExtra, e)) body[e] = api.bodyExtra[e];
+  }
+  for (var o in (override.body || {})) {
+    if (Object.prototype.hasOwnProperty.call(override.body, o)) body[o] = override.body[o];
+  }
+  return { url: url, headers: headers, body: body, stream: stream };
+}
+
+function aiClassify(err, res, extra) {
+  var status = res ? res.status : 0;
+  var kind = 'unknown';
+  if (err && err.name === 'AbortError') kind = extra && extra.timedOut ? 'timeout' : 'aborted';
+  else if (err && err.name === 'TimeoutError') kind = 'timeout';
+  else if (err && err.name === 'TypeError') kind = 'network';
+  else if (status === 401 || status === 403) kind = 'auth';
+  else if (status === 404) kind = 'notfound';
+  else if (status === 429) kind = 'rate';
+  else if (status >= 500) kind = 'server';
+  else if (err && err.code === 'BADJSON') kind = 'badjson';
+  else if (err && err.code === 'EMPTY') kind = 'empty';
+  else if (err && err.code === 'STREAMERR') kind = 'stream';
+  return { kind: kind, text: AI_ERROR_TEXT[kind] || String(err && err.message || err), status: status };
+}
+
+async function aiSend(cfg, messages, opts) {
+  opts = opts || {};
+  var api = cfg.api || {};
+  var req = aiBuildRequest(cfg, messages, opts);
+  var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  var timeoutMs = parseInt(api.timeoutMs, 10) || 60000;
+  var ac = new AbortController();
+  var timedOut = false;
+  var timer = setTimeout(function () { timedOut = true; ac.abort(); }, timeoutMs);
+  var onAbort = function () { ac.abort(); };
+  if (opts.signal) {
+    if (opts.signal.aborted) ac.abort();
+    else opts.signal.addEventListener('abort', onAbort);
+  }
+  var res = null;
+  try {
+    res = await fetch(req.url, {
+      method: 'POST', headers: req.headers, body: JSON.stringify(req.body), signal: ac.signal
+    });
+    if (!res.ok) {
+      var errText = '';
+      try { errText = (await res.text() || '').slice(0, 300); } catch (e) { }
+      var e1 = new Error('HTTP ' + res.status);
+      var c1 = aiClassify(e1, res, { timedOut: timedOut });
+      c1.raw = errText;
+      throw Object.assign(new Error(c1.text), { AiClassified: c1 });
+    }
+    var ctype = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : '';
+    var out;
+    if (req.stream && ctype.indexOf('text/event-stream') >= 0 && res.body && res.body.getReader) {
+      out = await aiReadStream(res, api.streamDeltaPath, opts.onDelta);
+    } else {
+      var txt = await res.text();
+      var obj = null;
+      try { obj = JSON.parse(txt); } catch (e) { var e2 = new Error('bad json'); e2.code = 'BADJSON'; throw e2; }
+      var val = aiGetPath(obj, api.responsePath);
+      if (Array.isArray(val)) val = val.map(function (x) { return (x && (x.text || x.content)) || ''; }).join('');
+      if (typeof val !== 'string' || !val) {
+        if (!opts.acceptEmpty) {
+          var e3 = new Error('empty'); e3.code = 'EMPTY'; throw e3;
+        }
+        val = '';
+      }
+      out = { text: val, chars: val.length, usage: obj && obj.usage };
+      if (opts.onDelta && val) opts.onDelta(val);
+    }
+    var t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    return { ok: true, text: out.text, chars: out.chars, usage: out.usage, ms: Math.round(t1 - t0), request: req };
+  } catch (e) {
+    if (e && e.AiClassified) throw e;
+    var c = aiClassify(e, res, { timedOut: timedOut });
+    var err = new Error(c.text);
+    err.AiClassified = c;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal) { try { opts.signal.removeEventListener('abort', onAbort); } catch (e) { } }
+  }
+}
+
+async function aiReadStream(res, deltaPath, onDelta) {
+  var reader = res.body.getReader();
+  var dec = new TextDecoder('utf-8');
+  var buf = '', text = '', chars = 0, usage = null, saw = 0;
+  while (true) {
+    var r = await reader.read();
+    if (r.done) break;
+    buf += dec.decode(r.value, { stream: true });
+    var lines = buf.split('\n');
+    buf = lines.pop();
+    for (var i = 0; i < lines.length; i++) {
+      var line = aiTrim(lines[i]);
+      if (!line || line.charAt(0) === ':') continue;
+      if (line.indexOf('data:') !== 0) continue;
+      var data = aiTrim(line.slice(5));
+      if (!data || data === '[DONE]') continue;
+      saw++;
+      var obj = null;
+      try { obj = JSON.parse(data); } catch (e) { continue; }
+      if (obj.usage) usage = obj.usage;
+      if (obj.error) {
+        var em = new Error('stream error'); em.code = 'STREAMERR'; throw em;
+      }
+      var d = aiGetPath(obj, deltaPath);
+      if (typeof d === 'string' && d) {
+        text += d; chars += d.length;
+        if (onDelta) onDelta(d);
+      }
+    }
+  }
+  if (!chars) {
+    var e = new Error('empty stream'); e.code = 'EMPTY'; throw e;
+  }
+  return { text: text, chars: chars, usage: usage };
+}
+
+async function aiTestConnection(cfg) {
+  var c = JSON.parse(JSON.stringify(cfg));
+  c.api.stream = false;
+  try {
+    // 不强制很小的 max_tokens：推理型模型可能把预算全花在 reasoning 上，
+    // 导致 content 为空。测试只验证接口连通性，空文本也按成功处理。
+    var out = await aiSend(c, [{ role: 'user', content: '回复 ok 两个字母即可，不要别的内容。' }], { stream: false, acceptEmpty: true });
+    return { ok: true, ms: out.ms, text: out.text, empty: !out.text };
+  } catch (e) {
+    var k = (e && e.AiClassified) || { kind: 'unknown', text: String(e && e.message || e) };
+    return { ok: false, kind: k.kind, text: k.text, status: k.status };
+  }
+}
+
+const AiLlm = {
+  send: aiSend,
+  testConnection: aiTestConnection,
+  joinUrl: aiJoinUrl,
+  getPath: aiGetPath,
+  buildRequest: aiBuildRequest
+};
+
+/* ===== page-ai.js ===== */
+
+const HR_SERVICE_UUID = '0000180d-0000-1000-8000-00805f9b34fb';
+const HR_MEASUREMENT_UUID = '00002a37-0000-1000-8000-00805f9b34fb';
+
+class AiPage {
+  constructor() {
+    window.__AI_PAGE__ = this;
+    this.device = new Device();
+    this.settings = loadAiSettings();
+    this.role = getAiRole(this.settings.ui.roleId);
+    this.messages = [];
+    this.turnNo = 0;
+    this.streaming = false;
+    this.draft = null;
+    this.abortCtl = null;
+    this.latched = false;
+    this.outputOn = false;
+    this.intensity = 0;
+    this.lastGate = '无';
+    this.lastRecord = null;
+    this.waveCatalog = [];
+    this.wave = null;
+    this.waveName = '';
+    this.waveId = '';
+    this.waveTimer = null;
+    this.waveStart = 0;
+    this.hrDevice = null;
+    this.hrChar = null;
+    this.hrConnected = false;
+    this.hrSamples = [];
+    this.hrLastBpm = 0;
+    this.hrSessionStart = Date.now();
+    this.lastControlBlockParsedAt = 0;
+    this.pendingHr = null;
+    this.logs = [];
+    this.lastTurnData = null;
+    this.hrSupported = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+    this.hrDebug = false;
+    this.hrDebugBpm = 75;
+    this.hrDebugTimer = null;
+    this.editRoleId = '';
+    this.askCb = null;
+    this.renderTimer = null;
+
+    this.el = {
+      btnBle: $('#btnBle'), bleLabel: $('#bleLabel'),
+      btnRole: $('#btnRole'), btnSettings: $('#btnSettings'), btnEstop: $('#btnEstop'),
+      stDev: $('#aiStDev'), stOut: $('#aiStOut'), stInt: $('#aiStInt'), stWave: $('#aiStWave'), stRole: $('#aiStRole'),
+      ctlQuick: $('#aiCtlQuick'),
+      chat: $('#aiChat'), list: $('#aiList'), input: $('#aiInput'),
+      btnHR: $('#btnHR'), hrNow: $('#aiHrNow'), hrState: $('#aiHrState'),
+      hrDebug: $('#aiHrDebug'), hrDebugBar: $('#aiHrDebugBar'),
+      hrDebugRange: $('#aiHrDebugRange'), hrDebugVal: $('#aiHrDebugVal'),
+      btnLog: $('#btnAiLog'), logOvl: $('#aiLogOvl'), logBody: $('#aiLogBody'),
+      logClose: $('#aiLogClose'), logDone: $('#aiLogDone'),
+      btnTurnData: $('#btnTurnData'), turnOvl: $('#aiTurnOvl'), turnMeta: $('#aiTurnMeta'),
+      turnBody: $('#aiTurnBody'), turnClose: $('#aiTurnClose'), turnDone: $('#aiTurnDone'), turnCopy: $('#aiTurnCopy'),
+      send: $('#aiSend'), stop: $('#aiStop'),
+      cfgOvl: $('#aiCfgOvl'), cfgClose: $('#aiCfgClose'), cfgCancel: $('#aiCfgCancel'), cfgSave: $('#aiCfgSave'),
+      baseUrl: $('#aiBaseUrl'), path: $('#aiPath'), apiKey: $('#aiApiKey'), showKey: $('#aiShowKey'),
+      model: $('#aiModel'), authHeader: $('#aiAuthHeader'), authScheme: $('#aiAuthScheme'),
+      temp: $('#aiTemp'), maxTokens: $('#aiMaxTokens'), topP: $('#aiTopP'), timeout: $('#aiTimeout'),
+      stream: $('#aiStream'), testBtn: $('#aiTestBtn'), testMsg: $('#aiTestMsg'),
+      promptExtra: $('#aiPromptExtra'), promptCount: $('#aiPromptCount'), previewBtn: $('#aiPreviewPrompt'),
+      previewMsg: $('#aiPreviewMsg'), preview: $('#aiPromptPreview'),
+      ctlEnabled: $('#aiCtlEnabled'), keepRunning: $('#aiKeepRunning'),
+      cfgEstop: $('#aiCfgEstop'), cfgResume: $('#aiCfgResume'), exportBtn: $('#aiExport'), clearBtn: $('#aiClear'),
+      roleOvl: $('#aiRoleOvl'), roleClose: $('#aiRoleClose'), roleDone: $('#aiRoleDone'),
+      roleList: $('#aiRoleList'), rName: $('#aiRName'), rEmoji: $('#aiREmoji'),
+      rBackground: $('#aiRBackground'), rAiRole: $('#aiRAiRole'), rUserRole: $('#aiRUserRole'),
+      rExtra: $('#aiRExtra'), rSave: $('#aiRSave'), rDup: $('#aiRDup'), rUse: $('#aiRUse'),
+      rDel: $('#aiRDel'), rState: $('#aiRState'),
+      askOvl: $('#aiAskOvl'), askTitle: $('#aiAskTitle'), askText: $('#aiAskText'),
+      askCancel: $('#aiAskCancel'), askOk: $('#aiAskOk')
+    };
+
+    this.bind();
+    this.device.onUpdate = this.updateDevice.bind(this);
+    this.device.onLog = function () {};
+    this.conn = new ConnectionUI(this.device, { button: this.el.btnBle, badge: this.el.bleLabel });
+    this.loadWaveCatalog();
+    this.syncSettingsUI();
+    this.renderRoles();
+    this.editRole(this.role.id);
+    this.updateRoleLabel();
+    this.updateDevice();
+    this.renderChat();
+    try {
+      this.hrDebug = localStorage.getItem('tcrate.ai.hrDebug') === '1';
+      this.hrDebugBpm = Math.max(40, Math.min(200, Number(localStorage.getItem('tcrate.ai.hrDebugBpm')) || 75));
+    } catch (e) { this.hrDebug = false; }
+    this.el.hrDebug.checked = this.hrDebug;
+    this.el.hrDebugRange.value = String(this.hrDebugBpm);
+    this.el.hrDebugVal.textContent = this.hrDebugBpm + ' BPM';
+    this.el.hrDebugBar.style.display = this.hrDebug ? 'flex' : 'none';
+    if (this.hrDebug) this.startHrDebug();
+    this.updateHrUI();
+    this.addSys('AI 控制器已就绪。先配置接口，再选择角色；没有连接设备也可以聊天。');
+    this.statusTimer = setInterval(function () {
+      if (this.device.connected) this.device.requestStatus();
+    }.bind(this), 1000);
+  }
+
+  bind() {
+    var self = this;
+    this.el.btnRole.addEventListener('click', function () { self.openRoles(); });
+    this.el.btnSettings.addEventListener('click', function () { self.openSettings(); });
+    this.el.btnEstop.addEventListener('click', function () { self.estop(); });
+    this.el.btnHR.addEventListener('click', function () { self.toggleHeartRate(); });
+    this.el.hrDebug.addEventListener('change', function () { self.setHrDebug(!!self.el.hrDebug.checked); });
+    this.el.hrDebugRange.addEventListener('input', function () {
+      self.hrDebugBpm = Math.max(40, Math.min(200, Number(self.el.hrDebugRange.value) || 75));
+      self.el.hrDebugVal.textContent = self.hrDebugBpm + ' BPM';
+      try { localStorage.setItem('tcrate.ai.hrDebugBpm', String(self.hrDebugBpm)); } catch (e) { /* ignore */ }
+      if (self.hrDebug) self.recordHeartRate(self.hrDebugBpm);
+    });
+    this.el.btnLog.addEventListener('click', function () { self.el.logOvl.classList.add('open'); self.renderLog(); });
+    this.el.btnTurnData.addEventListener('click', function () { self.openTurnData(); });
+    this.el.turnClose.addEventListener('click', function () { self.el.turnOvl.classList.remove('open'); });
+    this.el.turnDone.addEventListener('click', function () { self.el.turnOvl.classList.remove('open'); });
+    this.el.turnOvl.addEventListener('click', function (e) { if (e.target === self.el.turnOvl) self.el.turnOvl.classList.remove('open'); });
+    this.el.turnCopy.addEventListener('click', function () { self.copyTurnData(); });
+    this.el.logClose.addEventListener('click', function () { self.el.logOvl.classList.remove('open'); });
+    this.el.logDone.addEventListener('click', function () { self.el.logOvl.classList.remove('open'); });
+    this.el.logOvl.addEventListener('click', function (e) { if (e.target === self.el.logOvl) self.el.logOvl.classList.remove('open'); });
+    this.el.send.addEventListener('click', function () { self.sendFromInput(); });
+    this.el.stop.addEventListener('click', function () { self.stopGenerate(); });
+    this.el.input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') self.sendFromInput();
+    });
+    this.el.ctlQuick.addEventListener('change', function () {
+      self.settings.safety.aiControlEnabled = !!self.el.ctlQuick.checked;
+      saveAiSettings(self.settings);
+      self.el.ctlEnabled.checked = self.settings.safety.aiControlEnabled;
+      if (!self.settings.safety.aiControlEnabled) self.stopAiOutput(true);
+      self.updateDevice();
+    });
+    this.el.cfgClose.addEventListener('click', function () { self.closeSettings(); });
+    this.el.cfgCancel.addEventListener('click', function () { self.closeSettings(); });
+    this.el.cfgSave.addEventListener('click', function () { self.saveSettingsFromUI(); });
+    this.el.showKey.addEventListener('change', function () {
+      self.el.apiKey.type = self.el.showKey.checked ? 'text' : 'password';
+    });
+    this.el.testBtn.addEventListener('click', function () { self.testConnection(); });
+    this.el.previewBtn.addEventListener('click', function () { self.previewPrompt(); });
+    this.el.promptExtra.addEventListener('input', function () { self.updatePromptCount(); });
+    this.el.cfgEstop.addEventListener('click', function () { self.estop(); });
+    this.el.cfgResume.addEventListener('click', function () { self.resume(); });
+    this.el.exportBtn.addEventListener('click', function () { self.exportChat(); });
+    this.el.clearBtn.addEventListener('click', function () {
+      self.ask('清空对话', '清空当前对话？这不会改变设备输出或角色设置。', '清空', function () {
+        self.messages = [];
+        self.turnNo = 0;
+        self.lastRecord = null;
+        self.renderChat();
+      });
+    });
+    this.el.cfgOvl.addEventListener('click', function (e) { if (e.target === self.el.cfgOvl) self.closeSettings(); });
+    this.el.roleOvl.addEventListener('click', function (e) { if (e.target === self.el.roleOvl) self.closeRoles(); });
+    this.el.askOvl.addEventListener('click', function (e) { if (e.target === self.el.askOvl) self.closeAsk(); });
+    this.el.askCancel.addEventListener('click', function () { self.closeAsk(); });
+    this.el.askOk.addEventListener('click', function () {
+      var fn = self.askCb;
+      self.closeAsk();
+      if (fn) fn();
+    });
+    this.el.roleClose.addEventListener('click', function () { self.closeRoles(); });
+    this.el.roleDone.addEventListener('click', function () { self.closeRoles(); });
+    this.el.roleList.addEventListener('click', function (e) {
+      var item = e.target.closest('.aiRoleItem');
+      if (item) self.editRole(item.getAttribute('data-id'));
+    });
+    this.el.rSave.addEventListener('click', function () { self.saveRoleFromUI(); });
+    this.el.rDup.addEventListener('click', function () { self.duplicateRole(); });
+    this.el.rUse.addEventListener('click', function () { self.useRole(); });
+    this.el.rDel.addEventListener('click', function () { self.removeRole(); });
+    Array.prototype.forEach.call(document.querySelectorAll('.aiTabs button'), function (b) {
+      b.addEventListener('click', function () { self.setTab(b.getAttribute('data-ai-tab')); });
+    });
+    window.addEventListener('pagehide', function () { self.device.stop(); self.stopHrDebug(); });
+  }
+
+  setTab(name) {
+    Array.prototype.forEach.call(document.querySelectorAll('.aiTabs button'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-ai-tab') === name);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.aiPane'), function (p) {
+      p.style.display = p.getAttribute('data-ai-pane') === name ? '' : 'none';
+    });
+  }
+
+  syncSettingsUI() {
+    var a = this.settings.api;
+    this.el.baseUrl.value = a.baseUrl || '';
+    this.el.path.value = a.path || '/chat/completions';
+    this.el.apiKey.value = a.apiKey || '';
+    this.el.model.value = a.model || '';
+    this.el.authHeader.value = a.authHeader || 'Authorization';
+    this.el.authScheme.value = a.authScheme || 'Bearer';
+    this.el.temp.value = a.params && a.params.temperature !== undefined && a.params.temperature !== null ? a.params.temperature : '';
+    this.el.maxTokens.value = a.params && a.params.maxTokens !== undefined && a.params.maxTokens !== null ? a.params.maxTokens : '';
+    this.el.topP.value = a.params && a.params.topP !== undefined && a.params.topP !== null ? a.params.topP : '';
+    this.el.timeout.value = a.timeoutMs || 60000;
+    this.el.stream.checked = !!a.stream;
+    this.el.promptExtra.value = this.settings.prompt.extra || '';
+    this.el.ctlEnabled.checked = !!this.settings.safety.aiControlEnabled;
+    this.el.keepRunning.checked = !!this.settings.safety.keepRunningWhileWaiting;
+    this.el.ctlQuick.checked = !!this.settings.safety.aiControlEnabled;
+    this.updatePromptCount();
+  }
+
+  collectSettings() {
+    var prev = this.settings;
+    var num = function (v) {
+      var s = String(v === null || v === undefined ? '' : v).trim();
+      if (!s) return null;
+      var n = Number(s);
+      return isFinite(n) ? n : null;
+    };
+    return {
+      v: 1,
+      api: {
+        baseUrl: this.el.baseUrl.value.trim(),
+        path: this.el.path.value.trim() || '/chat/completions',
+        apiKey: this.el.apiKey.value.trim(),
+        authHeader: this.el.authHeader.value.trim(),
+        authScheme: this.el.authScheme.value.trim(),
+        model: this.el.model.value.trim(),
+        headers: prev.api.headers || {},
+        query: prev.api.query || {},
+        bodyExtra: prev.api.bodyExtra || {},
+        params: {
+          temperature: num(this.el.temp.value),
+          maxTokens: num(this.el.maxTokens.value),
+          topP: num(this.el.topP.value)
+        },
+        stream: !!this.el.stream.checked,
+        timeoutMs: num(this.el.timeout.value) || 60000,
+        responsePath: prev.api.responsePath || 'choices.0.message.content',
+        streamDeltaPath: prev.api.streamDeltaPath || 'choices.0.delta.content'
+      },
+      safety: {
+        aiControlEnabled: !!this.el.ctlEnabled.checked,
+        keepRunningWhileWaiting: !!this.el.keepRunning.checked
+      },
+      ui: {
+        historyLimit: prev.ui.historyLimit || 20,
+        roleId: this.settings.ui.roleId || this.role.id
+      },
+      prompt: { extra: this.el.promptExtra.value }
+    };
+  }
+
+  openSettings() {
+    this.syncSettingsUI();
+    this.el.cfgOvl.classList.add('open');
+  }
+
+  closeSettings() {
+    this.el.cfgOvl.classList.remove('open');
+  }
+
+  saveSettingsFromUI() {
+    var wasEnabled = !!(this.settings.safety && this.settings.safety.aiControlEnabled);
+    this.settings = this.collectSettings();
+    saveAiSettings(this.settings);
+    if (wasEnabled && !this.settings.safety.aiControlEnabled) this.stopAiOutput(true);
+    this.role = getAiRole(this.settings.ui.roleId);
+    this.updateRoleLabel();
+    this.updateDevice();
+    this.closeSettings();
+    toast('AI 配置已保存', 'ok');
+  }
+
+  updatePromptCount() {
+    var n = (this.el.promptExtra.value || '').length;
+    this.el.promptCount.textContent = n + ' / 20000';
+  }
+
+  previewPrompt() {
+    this.loadWaveCatalog();
+    var hr = this.buildHrContext(Date.now());
+    var sys = buildAiSystem(this.role, this.l3info(), this.el.promptExtra.value, this.waveCatalog, hr.text);
+    this.el.preview.textContent = sys;
+    this.el.preview.style.display = '';
+    this.el.previewMsg.textContent = sys.length + ' 字';
+  }
+
+  async testConnection() {
+    var temp = this.collectSettings();
+    if (!temp.api.baseUrl || !temp.api.model) {
+      this.el.testMsg.textContent = '先填接口地址和模型';
+      return;
+    }
+    this.el.testMsg.textContent = '测试中…';
+    this.el.testBtn.disabled = true;
+    var r = await AiLlm.testConnection(temp);
+    this.el.testBtn.disabled = false;
+    this.el.testMsg.textContent = r.ok ? ('连接成功，用时 ' + r.ms + ' ms' + (r.empty ? '（模型返回空文本，但接口可用）' : '')) : ('失败：' + r.text);
+  }
+
+  log(msg) {
+    var line = '[' + formatHrTime(Date.now()) + '] ' + String(msg);
+    this.logs.push(line);
+    if (this.logs.length > 500) this.logs.shift();
+    this.renderLog();
+    try { console.log('[AI] ' + msg); } catch (e) { /* ignore */ }
+  }
+
+  renderLog() {
+    if (this.el.logBody) this.el.logBody.textContent = this.logs.join('\n') || '（暂无日志）';
+    if (this.el.logBody) this.el.logBody.scrollTop = this.el.logBody.scrollHeight;
+  }
+
+  updateHrUI() {
+    var supported = this.hrSupported;
+    var connected = this.hrConnected;
+    if (this.el.btnHR) {
+      this.el.btnHR.textContent = connected ? '❤️ 断开心率' : (supported ? '❤️ 连接心率' : '❤️ 不支持 HR');
+    }
+    if (this.el.hrNow) this.el.hrNow.textContent = (connected || this.hrDebug) && this.hrLastBpm ? (this.hrLastBpm + ' BPM') : '--';
+    if (this.el.hrState) {
+      if (this.hrDebug) {
+        this.el.hrState.textContent = '调试输入（滑块）';
+        this.el.hrState.className = 'aiHrState warn';
+      } else {
+        this.el.hrState.textContent = connected ? '已连接' : (supported ? '未连接' : '浏览器不支持 Web Bluetooth');
+        this.el.hrState.className = 'aiHrState ' + (connected ? 'on' : (supported ? '' : 'warn'));
+      }
+    }
+  }
+
+  toggleHeartRate() {
+    if (this.hrDebug) {
+      toast('调试心率开启中；先关闭“调试心率”再连接实时手环', 'warn');
+      return;
+    }
+    if (this.hrConnected) {
+      this.disconnectHeartRate('用户断开');
+    } else {
+      this.connectHeartRate();
+    }
+  }
+
+  setHrDebug(on) {
+    this.hrDebug = !!on;
+    try { localStorage.setItem('tcrate.ai.hrDebug', this.hrDebug ? '1' : '0'); } catch (e) { /* ignore */ }
+    this.el.hrDebugBar.style.display = this.hrDebug ? 'flex' : 'none';
+    this.hrSamples = [];
+    this.hrLastBpm = 0;
+    if (this.hrDebug) {
+      if (!this.lastControlBlockParsedAt) this.hrSessionStart = Date.now();
+      this.startHrDebug();
+      this.log('[HR] 调试心率已开启：使用滑块输入，不读取实时手环');
+    } else {
+      this.stopHrDebug();
+      this.log('[HR] 调试心率已关闭：恢复实时心率输入');
+    }
+    this.updateHrUI();
+  }
+
+  startHrDebug() {
+    var self = this;
+    this.stopHrDebug();
+    this.recordHeartRate(this.hrDebugBpm);
+    this.hrDebugTimer = setInterval(function () { self.recordHeartRate(self.hrDebugBpm); }, 1000);
+  }
+
+  stopHrDebug() {
+    if (this.hrDebugTimer) {
+      clearInterval(this.hrDebugTimer);
+      this.hrDebugTimer = null;
+    }
+  }
+
+  async connectHeartRate() {
+    if (this.hrDebug) {
+      toast('调试心率开启中；先关闭“调试心率”再连接实时手环', 'warn');
+      return;
+    }
+    if (!this.hrSupported) {
+      toast('浏览器不支持 Web Bluetooth，或页面不是 HTTPS/localhost', 'error');
+      this.log('[HR] 浏览器不支持 Web Bluetooth，无法连接心率手环');
+      return;
+    }
+    if (this.hrConnected) return;
+    this.el.hrState.textContent = '选择设备…';
+    this.el.hrState.className = 'aiHrState warn';
+    this.log('[HR] 请求选择小米手环（标准 HRS 0x180D / 0x2A37）');
+    try {
+      var device = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [HR_SERVICE_UUID] }],
+        optionalServices: [HR_SERVICE_UUID]
+      });
+      var server = await device.gatt.connect();
+      var service = await server.getPrimaryService(HR_SERVICE_UUID);
+      var ch = await service.getCharacteristic(HR_MEASUREMENT_UUID);
+      await ch.startNotifications();
+      var self = this;
+      ch.addEventListener('characteristicvaluechanged', function (e) { self.handleHrNotification(e); });
+      device.addEventListener('gattserverdisconnected', function () { self.onHrDisconnected(); });
+      this.hrDevice = device;
+      this.hrChar = ch;
+      this.hrConnected = true;
+      if (this.turnNo === 0 && !this.hrSamples.length && !this.lastControlBlockParsedAt) {
+        this.hrSessionStart = Date.now();
+      }
+      this.updateHrUI();
+      this.log('[HR] 已连接：' + (device.name || 'Heart Rate Monitor') + '；开始记录');
+      toast('心率手环已连接', 'ok');
+    } catch (e) {
+      this.hrConnected = false;
+      this.updateHrUI();
+      this.log('[HR] 连接失败：' + (e && e.message || e));
+      toast('心率连接失败：' + (e && e.message || e), 'error');
+    }
+  }
+
+  disconnectHeartRate(reason) {
+    var d = this.hrDevice;
+    this.hrDevice = null;
+    this.hrChar = null;
+    this.hrConnected = false;
+    this.updateHrUI();
+    if (d && d.gatt && d.gatt.connected) {
+      try { d.gatt.disconnect(); } catch (e) { /* ignore */ }
+    }
+    this.log('[HR] 已断开' + (reason ? '：' + reason : ''));
+  }
+
+  onHrDisconnected() {
+    this.hrConnected = false;
+    this.hrDevice = null;
+    this.hrChar = null;
+    this.updateHrUI();
+    this.log('[HR] 手环连接断开；缓存保留，等待重新连接');
+  }
+
+  handleHrNotification(e) {
+    if (this.hrDebug) return;
+    try {
+      var dv = e && e.target ? e.target.value : null;
+      if (!dv || typeof dv.getUint8 !== 'function' || dv.byteLength < 2) return;
+      var flags = dv.getUint8(0);
+      var bpm = (flags & 0x01) ? dv.getUint16(1, true) : dv.getUint8(1);
+      if (!isFinite(bpm) || bpm <= 0 || bpm > 300) {
+        this.log('[HR] 丢弃异常心率值：' + bpm);
+        return;
+      }
+      this.recordHeartRate(bpm);
+    } catch (err) {
+      this.log('[HR] 解析通知失败：' + (err && err.message || err));
+    }
+  }
+
+  recordHeartRate(bpm) {
+    var v = Number(bpm);
+    if (!isFinite(v) || v <= 0 || v > 300) return;
+    this.hrSamples.push({ ts: Date.now(), bpm: Math.round(v * 10) / 10 });
+    if (this.hrSamples.length > 20000) this.hrSamples.shift();
+    this.hrLastBpm = Math.round(v);
+    this.updateHrUI();
+  }
+
+  buildHrContext(tNow) {
+    tNow = Number(tNow) || Date.now();
+    var tStart = this.lastControlBlockParsedAt || this.hrSessionStart || tNow;
+    if (tStart > tNow) tStart = tNow;
+    var first = !this.lastControlBlockParsedAt;
+    var dur = tNow - tStart;
+    var split = dur > 60000;
+    var sorted = this.hrSamples.slice().sort(function (a, b) { return a.ts - b.ts; });
+    var raw = [];
+    var firstRange = null, lastRange = null;
+
+    function inRange(a, b) {
+      return sorted.filter(function (s) { return s.ts >= a && s.ts <= b; });
+    }
+    function uniq(arr) {
+      var m = {};
+      arr.forEach(function (s) { m[s.ts] = s; });
+      return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return a.ts - b.ts; });
+    }
+
+    if (split) {
+      var fs = tStart, fe = tStart + 30000;
+      var ls = tNow - 30000, le = tNow;
+      firstRange = { start: fs, end: fe };
+      lastRange = { start: ls, end: le };
+      raw = uniq(inRange(fs, fe).concat(inRange(ls, le)));
+    } else {
+      raw = uniq(inRange(tStart, tNow));
+    }
+
+    var maxSamples = 300;
+    var chosen = raw;
+    var summaryNote = '';
+    if (raw.length > maxSamples) {
+      chosen = [];
+      var step = raw.length / maxSamples;
+      var seen = {};
+      for (var i = 0; i < maxSamples; i++) {
+        var idx = Math.min(raw.length - 1, Math.floor(i * step));
+        if (seen[idx]) continue;
+        seen[idx] = 1;
+        chosen.push(raw[idx]);
+      }
+      if (chosen[chosen.length - 1] !== raw[raw.length - 1]) chosen.push(raw[raw.length - 1]);
+      summaryNote = '原始 ' + raw.length + ' 条，已等间隔抽取 ' + chosen.length + ' 条（均保留原始时间点）。';
+    }
+
+    var modeText = split ? '首尾30秒模式' : '完整区间';
+    var lines = [];
+    lines.push('[实时心率数据]');
+    lines.push('模式：' + modeText);
+    lines.push('总体范围：' + formatHrTime(tStart) + ' ~ ' + formatHrTime(tNow));
+    if (split) {
+      lines.push('首段：' + formatHrTime(firstRange.start) + ' ~ ' + formatHrTime(firstRange.end));
+      lines.push('尾段：' + formatHrTime(lastRange.start) + ' ~ ' + formatHrTime(lastRange.end));
+    }
+    lines.push('首次对话：' + (first ? '是（起始时间为心率采集会话开始）' : '否（起始时间为上一轮控制块解析成功时刻）'));
+    lines.push('心率设备：' + ((this.hrConnected || this.hrDebug) ? '已连接' : (this.hrSupported ? '未连接' : '浏览器不支持 Web Bluetooth')));
+    var sampleText = chosen.map(function (s) {
+      return '{time:"' + formatHrTime(s.ts) + '",bpm:' + s.bpm + '}';
+    }).join(', ');
+    lines.push('采样：[' + sampleText + ']');
+    if (summaryNote) lines.push('采样摘要：' + summaryNote);
+    if (!chosen.length) {
+      lines.push('说明：' + (split
+        ? '无可用心率数据；本次仅提供首尾30秒，中间数据未提供且已作废。'
+        : '无可用心率数据。'));
+    } else if (split) {
+      lines.push('说明：本次仅提供首尾30秒，中间数据未提供且已作废。');
+    } else {
+      lines.push('说明：本次提供完整数据。');
+    }
+    if (chosen.length) {
+      lines.push('提示：本轮存在有效心率数据；请在下一步控制中结合心率变化趋势，用户口头反馈优先。');
+    } else {
+      lines.push('提示：本轮没有有效心率数据；不要猜测、编造或假设心率。');
+    }
+    return {
+      text: lines.join('\n'), mode: modeText, first: first,
+      tStart: tStart, tNow: tNow, rawCount: raw.length, count: chosen.length,
+      firstRange: firstRange, lastRange: lastRange
+    };
+  }
+
+  cleanupHr(hr) {
+    if (!hr) return 0;
+    var before = this.hrSamples.length;
+    this.hrSamples = this.hrSamples.filter(function (s) {
+      return s.ts < hr.tStart || s.ts > hr.tNow;
+    });
+    var removed = before - this.hrSamples.length;
+    this.log('[HR] 清理：删除 [' + formatHrTime(hr.tStart) + ' ~ ' + formatHrTime(hr.tNow) + '] 内 ' + removed + ' 条（剩余 ' + this.hrSamples.length + ' 条）');
+    return removed;
+  }
+
+  updateRoleLabel() {
+    this.el.stRole.textContent = (this.role.emoji || '') + ' ' + (this.role.name || '—');
+  }
+
+  updateDevice() {
+    var d = this.device;
+    var b = this.el.bleLabel;
+    if (d.connecting) { b.className = 'badge busy'; b.textContent = '连接中…'; }
+    else if (d.connected) { b.className = 'badge on'; b.textContent = '已连接'; }
+    else { b.className = 'badge off'; b.textContent = '未连接'; }
+    if (d.estopLatched) this.latched = true;
+    if (!d.connected || this.latched) {
+      this.stopAiWaveTimer();
+      this.outputOn = false;
+      this.intensity = 0;
+    }
+    this.el.stDev.textContent = d.connected ? '已连接' : '未连接';
+    this.el.stOut.textContent = this.outputOn
+      ? ('进行中' + (d.currentSpm ? ' · ' + Math.round(d.currentSpm) + ' SPM' : ''))
+      : '停止';
+    this.el.stInt.textContent = Math.round(this.intensity) + '%';
+    if (this.el.stWave) this.el.stWave.textContent = this.waveName || '—';
+    this.el.stRole.textContent = (this.role.emoji || '') + ' ' + (this.role.name || '—');
+  }
+
+  l3info() {
+    return {
+      connected: this.device.connected,
+      outputOn: this.outputOn,
+      intensity: this.intensity,
+      waveName: this.waveName,
+      turnNo: this.turnNo + 1,
+      latched: this.latched || this.device.estopLatched,
+      lastGate: this.lastGate
+    };
+  }
+
+  isLatched() {
+    return !!(this.latched || this.device.estopLatched);
+  }
+
+  addSys(text) {
+    this.messages.push({ role: 'sys', text: text, ts: Date.now() });
+    this.renderChat();
+  }
+
+  pushMessage(m) {
+    m.ts = Date.now();
+    this.messages.push(m);
+    this.renderChat();
+    return m;
+  }
+
+  renderChat() {
+    var list = this.el.list;
+    if (!list) return;
+    list.innerHTML = '';
+    var self = this;
+    this.messages.forEach(function (m) {
+      var wrap = document.createElement('div');
+      wrap.className = 'aiMsg ' + m.role;
+      var bubble = document.createElement('div');
+      bubble.className = 'aiBubble';
+      bubble.textContent = m.role === 'assistant' && !m.text && m.streaming ? '…' : (m.text || '（没有正文）');
+      wrap.appendChild(bubble);
+      if (m.role === 'assistant' && m.record) {
+        var meta = document.createElement('div');
+        meta.className = 'aiMeta';
+        var rec = m.record;
+        if (rec.ctrl) {
+          var badge = document.createElement('span');
+          badge.className = 'aiCtrlBadge ' + (rec.gate && rec.gate.status === 'applied' ? 'ok' : (rec.gate && rec.gate.status === 'display-only' ? 'warn' : 'err'));
+          var text = 'AI ' + rec.ctrl.intensity + '%' + (rec.ctrl.waveKey ? ' · ' + rec.ctrl.waveKey : '');
+          if (rec.gate) {
+            text += ' · ' + (rec.gate.status === 'applied' ? '已下发' : (rec.gate.status === 'display-only' ? '仅显示' : '未生效'));
+            if (rec.gate.code === 'no-ble') text += '（未连接）';
+            if (rec.gate.code === 'latched') text += '（急停）';
+            if (rec.gate.code === 'ai-off') text += '（AI 控制关闭）';
+          }
+          badge.textContent = text;
+          if (rec.gate && rec.gate.reason) badge.title = rec.gate.reason;
+          meta.appendChild(badge);
+        } else if (rec.errors && rec.errors.length) {
+          var nb = document.createElement('span');
+          nb.className = 'aiCtrlBadge warn';
+          nb.textContent = '无有效控制';
+          nb.title = rec.errors[0].code || '';
+          meta.appendChild(nb);
+        }
+        if (rec.hint) {
+          var hb = document.createElement('span');
+          hb.className = 'aiHintBadge';
+          hb.textContent = '“' + rec.hint + '”';
+          meta.appendChild(hb);
+        }
+        wrap.appendChild(meta);
+        if (rec.branches && rec.branches.length && !m.streaming) {
+          var br = document.createElement('div');
+          br.className = 'aiBranches';
+          rec.branches.forEach(function (t) {
+            var btn = document.createElement('button');
+            btn.className = 'aiBranch';
+            btn.textContent = t;
+            btn.addEventListener('click', function () { self.sendText(t, true); });
+            br.appendChild(btn);
+          });
+          wrap.appendChild(br);
+        }
+      }
+      list.appendChild(wrap);
+    });
+    this.scrollChat();
+  }
+
+  scheduleRender() {
+    if (this.renderTimer) return;
+    var self = this;
+    this.renderTimer = setTimeout(function () {
+      self.renderTimer = null;
+      self.renderChat();
+    }, 60);
+  }
+
+  scrollChat() {
+    var c = this.el.chat;
+    if (c) c.scrollTop = c.scrollHeight;
+  }
+
+  sendFromInput() {
+    var t = this.el.input.value;
+    this.el.input.value = '';
+    this.sendText(t, false);
+  }
+
+  buildMessages(hrBlock) {
+    var sys = buildAiSystem(this.role, this.l3info(), this.settings.prompt.extra, this.waveCatalog, hrBlock);
+    var limit = Math.max(1, parseInt(this.settings.ui.historyLimit, 10) || 20);
+    var hist = this.messages.filter(function (m) {
+      return m.role !== 'sys' && !m.streaming;
+    }).slice(-limit * 2);
+    var out = [{ role: 'system', content: sys }];
+    hist.forEach(function (m) {
+      out.push({
+        role: m.role,
+        content: m.role === 'assistant' ? (m.raw || m.text) : m.text
+      });
+    });
+    return out;
+  }
+
+  async sendText(text, viaBranch) {
+    if (this.streaming) { toast('还在生成中…'); return; }
+    var t = String(text === null || text === undefined ? '' : text).trim();
+    if (!t) return;
+    var c = this.settings;
+    if (!String(c.api.baseUrl || '').trim() || !String(c.api.model || '').trim()) {
+      this.openSettings();
+      toast('先配置接口地址和模型', 'error');
+      return;
+    }
+    this.pushMessage({ role: 'user', text: t, viaBranch: !!viaBranch });
+
+    if (!c.safety.keepRunningWhileWaiting && this.outputOn) {
+      this.stopAiOutput(true);
+      this.lastGate = '等待中已停止';
+      this.updateDevice();
+    }
+
+    this.loadWaveCatalog();
+    var hr = this.buildHrContext(Date.now());
+    this.pendingHr = hr;
+    this.log('[HR] 请求注入：模式=' + hr.mode + '，范围=[' + formatHrTime(hr.tStart) + ' ~ ' + formatHrTime(hr.tNow) + ']，原始=' + hr.rawCount + '，注入=' + hr.count);
+    var msgs = this.buildMessages(hr.text);
+    var reqForView = AiLlm.buildRequest(c, msgs, {});
+    this.lastTurnData = {
+      at: Date.now(), url: reqForView.url, model: reqForView.body.model,
+      stream: !!reqForView.stream, requestBody: JSON.parse(JSON.stringify(reqForView.body)),
+      hrText: hr.text, hrMeta: { mode: hr.mode, count: hr.count, rawCount: hr.rawCount, tStart: hr.tStart, tNow: hr.tNow },
+      status: 'sending'
+    };
+    this.streaming = true;
+    this.draft = { raw: '', record: null };
+    var assistant = { role: 'assistant', text: '', raw: '', streaming: true, record: null };
+    this.pushMessage(assistant);
+    this.el.send.disabled = true;
+    this.el.stop.disabled = false;
+    this.abortCtl = new AbortController();
+
+    var self = this;
+    try {
+      var out = await AiLlm.send(c, msgs, {
+        signal: this.abortCtl.signal,
+        onDelta: function (delta) {
+          if (!self.draft) return;
+          self.draft.raw += delta;
+          var r = parseAiReply(self.draft.raw, { resolveWave: self.resolveAiWave.bind(self) });
+          self.draft.record = r;
+          assistant.raw = self.draft.raw;
+          assistant.text = r.visible;
+          assistant.record = r;
+          assistant.streaming = true;
+          self.scheduleRender();
+        }
+      });
+      if (this.lastTurnData) {
+        this.lastTurnData.status = 'ok';
+        this.lastTurnData.responseRaw = out.text;
+        this.lastTurnData.ms = out.ms;
+        this.lastTurnData.usage = out.usage || null;
+        this.lastTurnData.finishedAt = Date.now();
+      }
+      this.cleanupHr(hr);
+      this.pendingHr = null;
+      var rec = parseAiReply(out.text, { resolveWave: this.resolveAiWave.bind(this) });
+      if (this.lastTurnData) {
+        this.lastTurnData.parsed = rec;
+        this.lastTurnData.gate = rec.gate;
+      }
+      if (rec.ctrl) {
+        this.lastControlBlockParsedAt = Date.now();
+        this.log('[HR] 控制块解析成功，lastControlBlockParsedAt 已更新');
+      }
+      assistant.raw = out.text;
+      assistant.text = rec.visible;
+      assistant.record = rec;
+      assistant.streaming = false;
+      rec.gate = this.applyControl(rec);
+      if (this.lastTurnData) this.lastTurnData.gate = rec.gate;
+      this.turnNo++;
+      this.lastRecord = rec;
+      this.lastGate = rec.gate.status;
+      this.updateDevice();
+      this.renderChat();
+    } catch (e) {
+      if (this.lastTurnData) {
+        this.lastTurnData.status = 'error';
+        this.lastTurnData.error = e && e.AiClassified ? e.AiClassified.text : (e && e.message || String(e));
+        if (assistant.raw) this.lastTurnData.responseRaw = assistant.raw;
+        this.lastTurnData.finishedAt = Date.now();
+      }
+      this.log('[HR] 发送失败，保留本区间心率缓存');
+      assistant.streaming = false;
+      assistant.text = '（生成失败）';
+      assistant.record = null;
+      this.addSys('⚠ ' + (e && e.AiClassified ? e.AiClassified.text : (e && e.message || e)));
+      this.renderChat();
+    } finally {
+      this.streaming = false;
+      this.draft = null;
+      this.pendingHr = null;
+      this.abortCtl = null;
+      this.el.send.disabled = false;
+      this.el.stop.disabled = true;
+      this.renderChat();
+    }
+  }
+
+  applyControl(rec) {
+    if (!rec.ctrl) {
+      return { status: 'none', code: rec.errors && rec.errors[0] ? rec.errors[0].code : 'no-block', reason: '本条没有有效控制信息（设备保持原状）' };
+    }
+    if (this.isLatched()) {
+      return { status: 'rejected', code: 'latched', reason: '已急停：本条控制未生效，需要用户手动解除' };
+    }
+    if (!this.settings.safety.aiControlEnabled) {
+      return { status: 'display-only', code: 'ai-off', reason: 'AI 控制已关闭：本条只显示不执行' };
+    }
+    if (!this.device.connected) {
+      return { status: 'display-only', code: 'no-ble', reason: '设备未连接：本条控制未发到设备' };
+    }
+    if (rec.ctrl.on) {
+      if (!rec.ctrl.wave) {
+        return { status: 'rejected', code: 'missing-wave', reason: '开启输出时必须给出可用波形' };
+      }
+      var changed = !this.wave || this.waveId !== (rec.ctrl.wave.aiId || rec.ctrl.waveKey);
+      this.wave = rec.ctrl.wave;
+      this.waveName = rec.ctrl.waveKey || rec.ctrl.wave.name || '';
+      this.waveId = rec.ctrl.wave.aiId || rec.ctrl.waveKey || '';
+      this.intensity = rec.ctrl.intensity;
+      this.outputOn = true;
+      if (changed || !this.waveTimer) this.startAiWaveTimer();
+      this.tickAiWave();
+      return { status: 'applied', code: 'ok', reason: '' };
+    }
+    this.stopAiWaveTimer();
+    this.outputOn = false;
+    this.intensity = 0;
+    this.device.stop();
+    return { status: 'applied', code: 'ok', reason: '' };
+  }
+
+  loadWaveCatalog() {
+    var raw = listWaves();
+    var used = {};
+    var norm = function (s) {
+      return String(s || '').replace(/[\uFF01-\uFF5E]/g, function (c) {
+        return String.fromCharCode(c.charCodeAt(0) - 0xFEE0);
+      }).replace(/[\s\u3000\u00A0]+/g, '').toLowerCase();
+    };
+    this.waveCatalog = raw.map(function (w) {
+      var base = w.name || '未命名波形';
+      var disp = base, n = 2, k = norm(disp);
+      while (used[k]) { disp = base + ' (' + (n++) + ')'; k = norm(disp); }
+      used[k] = 1;
+      return {
+        id: w.id, name: base, display: disp, duration: w.duration,
+        points: w.points || 0, builtin: !!w.builtin
+      };
+    });
+  }
+
+  resolveAiWave(nameOrId) {
+    var raw = String(nameOrId === null || nameOrId === undefined ? '' : nameOrId);
+    var norm = function (s) {
+      return String(s || '').replace(/[\uFF01-\uFF5E]/g, function (c) {
+        return String.fromCharCode(c.charCodeAt(0) - 0xFEE0);
+      }).replace(/[\s\u3000\u00A0]+/g, '').toLowerCase();
+    };
+    var k = norm(raw);
+    var hit = this.waveCatalog.find(function (w) {
+      return norm(w.display) === k || norm(w.name) === k || w.id === raw;
+    });
+    if (!hit) return null;
+    var wave = loadWave(hit.id);
+    if (!wave) return null;
+    wave.aiId = hit.id;
+    wave.aiDisplay = hit.display;
+    return wave;
+  }
+
+  startAiWaveTimer() {
+    var self = this;
+    this.stopAiWaveTimer();
+    this.waveStart = performance.now();
+    this.waveTimer = setInterval(function () { self.tickAiWave(); }, 50);
+  }
+
+  stopAiWaveTimer() {
+    if (this.waveTimer) {
+      clearInterval(this.waveTimer);
+      this.waveTimer = null;
+    }
+  }
+
+  tickAiWave() {
+    if (!this.outputOn || !this.wave || !this.device.connected || this.isLatched()) return;
+    var elapsed = (performance.now() - this.waveStart) / 1000;
+    var sample = this.wave.sample(elapsed % this.wave.duration);
+    var demand = Math.max(0, Math.min(1, sample * (this.intensity / 100)));
+    this.device.sendIntensity(demand);
+  }
+
+  stopAiOutput(sendStop) {
+    this.stopAiWaveTimer();
+    this.outputOn = false;
+    this.intensity = 0;
+    if (sendStop) this.device.stop();
+    this.updateDevice();
+  }
+
+  stopGenerate() {
+    if (this.abortCtl) {
+      try { this.abortCtl.abort(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  estop() {
+    this.latched = true;
+    this.stopAiWaveTimer();
+    this.outputOn = false;
+    this.intensity = 0;
+    this.lastGate = '急停';
+    this.device.estop();
+    this.updateDevice();
+    toast('已发送急停', 'warn');
+  }
+
+  resume() {
+    this.latched = false;
+    this.device.clearEstop();
+    this.lastGate = '已解除';
+    this.updateDevice();
+    toast('已解除急停', 'ok');
+  }
+
+  openRoles() {
+    this.renderRoles();
+    this.editRole(this.editRoleId || this.role.id);
+    this.el.roleOvl.classList.add('open');
+  }
+
+  closeRoles() {
+    this.el.roleOvl.classList.remove('open');
+  }
+
+  renderRoles() {
+    var all = listAiRoles();
+    var self = this;
+    var html = '';
+    all.forEach(function (r) {
+      html += '<div class="aiRoleItem' + (r.id === self.editRoleId ? ' on' : '') + '" data-id="' + r.id + '">' +
+        '<div>' + (r.emoji || '🎭') + ' ' + escapeHtml(r.name || '未命名') + '</div>' +
+        '<div class="aiRoleSub">' + (isBuiltinAiRole(r.id) ? '内置 · 只读' : '自定义') + (r.id === self.role.id ? ' · 当前' : '') + '</div></div>';
+    });
+    this.el.roleList.innerHTML = html;
+  }
+
+  editRole(id) {
+    var all = listAiRoles();
+    var r = all.find(function (x) { return x.id === id; }) || all[0];
+    if (!r) return;
+    this.editRoleId = r.id;
+    var readOnly = isBuiltinAiRole(r.id);
+    this.el.rName.value = r.name || '';
+    this.el.rEmoji.value = r.emoji || '🎭';
+    this.el.rBackground.value = r.background || '';
+    this.el.rAiRole.value = r.aiRole || '';
+    this.el.rUserRole.value = r.userRole || '';
+    this.el.rExtra.value = r.extra || '';
+    [this.el.rName, this.el.rEmoji, this.el.rBackground, this.el.rAiRole, this.el.rUserRole, this.el.rExtra].forEach(function (el) {
+      el.readOnly = readOnly;
+    });
+    this.el.rSave.disabled = readOnly;
+    this.el.rDel.disabled = readOnly;
+    this.el.rState.textContent = readOnly ? '内置角色只读，可点“另存副本”后编辑。' : '自定义角色，可保存、使用或删除。';
+    this.renderRoles();
+  }
+
+  roleFromUI() {
+    return {
+      id: this.editRoleId,
+      name: this.el.rName.value.trim() || '未命名角色',
+      emoji: this.el.rEmoji.value.trim() || '🎭',
+      background: this.el.rBackground.value,
+      aiRole: this.el.rAiRole.value,
+      userRole: this.el.rUserRole.value,
+      extra: this.el.rExtra.value
+    };
+  }
+
+  saveRoleFromUI() {
+    if (isBuiltinAiRole(this.editRoleId)) {
+      toast('内置角色只读，请先用“另存副本”', 'error');
+      return;
+    }
+    var r = saveAiRole(this.roleFromUI());
+    this.editRoleId = r.id;
+    this.el.rState.textContent = '已保存。';
+    this.renderRoles();
+    toast('角色已保存', 'ok');
+  }
+
+  duplicateRole() {
+    var r = this.roleFromUI();
+    r.id = newAiRoleId();
+    r.name = (r.name || '未命名') + ' 副本';
+    var saved = saveAiRole(r);
+    this.editRoleId = saved.id;
+    this.editRole(saved.id);
+    toast('已另存为自定义角色', 'ok');
+  }
+
+  useRole() {
+    var id = this.editRoleId;
+    var r = getAiRole(id);
+    this.settings.ui.roleId = r.id;
+    saveAiSettings(this.settings);
+    this.role = r;
+    this.updateRoleLabel();
+    this.renderRoles();
+    toast('已切换角色：' + r.name, 'ok');
+  }
+
+  removeRole() {
+    var id = this.editRoleId;
+    if (isBuiltinAiRole(id)) { toast('内置角色不能删除', 'error'); return; }
+    var self = this;
+    this.ask('删除角色', '删除这个自定义角色？', '删除', function () {
+      deleteAiRole(id);
+      if (self.settings.ui.roleId === id) {
+        self.settings.ui.roleId = 'ai-role-gentle';
+        saveAiSettings(self.settings);
+        self.role = getAiRole('ai-role-gentle');
+      }
+      self.editRole(self.role.id);
+      self.renderRoles();
+      self.updateRoleLabel();
+    });
+  }
+
+  ask(title, text, okLabel, fn) {
+    this.el.askTitle.textContent = title || '确认';
+    this.el.askText.textContent = text || '';
+    this.el.askOk.textContent = okLabel || '确定';
+    this.askCb = fn;
+    this.el.askOvl.classList.add('open');
+  }
+
+  closeAsk() {
+    this.el.askOvl.classList.remove('open');
+    this.askCb = null;
+  }
+
+  openTurnData() {
+    this.renderTurnData();
+    this.el.turnOvl.classList.add('open');
+  }
+
+  turnDataText() {
+    var d = this.lastTurnData;
+    if (!d) return '还没有发送过对话。';
+    var lines = [];
+    lines.push('=== 本轮真实请求 ===');
+    lines.push('发送时间：' + formatHrTime(d.at));
+    lines.push('接口：' + d.url);
+    lines.push('模型：' + d.model);
+    lines.push('流式：' + (d.stream ? '是' : '否'));
+    lines.push('状态：' + ({ sending: '发送中', ok: '已返回', error: '失败' }[d.status] || d.status));
+    if (d.ms !== undefined) lines.push('耗时：' + d.ms + ' ms');
+    if (d.finishedAt) lines.push('完成时间：' + formatHrTime(d.finishedAt));
+    if (d.turnNo !== undefined) lines.push('回合：' + d.turnNo);
+    lines.push('');
+    lines.push('=== 实际请求 body（API 密钥不在 body；此视图不显示密钥） ===');
+    lines.push(JSON.stringify(d.requestBody, null, 2));
+    lines.push('');
+    lines.push('=== 本轮心率上下文 ===');
+    lines.push(d.hrText || '（无）');
+    lines.push('');
+    lines.push('=== AI 原文 ===');
+    lines.push(d.responseRaw !== undefined ? d.responseRaw : '（尚未返回）');
+    lines.push('');
+    lines.push('=== 控制块解析结果 ===');
+    if (d.parsed) {
+      var p = d.parsed;
+      lines.push('hasBlock=' + !!p.hasBlock + '；visible=' + JSON.stringify(p.visible || ''));
+      if (p.ctrl) {
+        lines.push('ctrl.on=' + p.ctrl.on + '；ctrl.wave=' + (p.ctrl.waveKey || '') +
+          '；ctrl.intensity=' + p.ctrl.intensity);
+      } else {
+        lines.push('ctrl=null');
+      }
+      lines.push('hint=' + JSON.stringify(p.hint || ''));
+      lines.push('branches=' + JSON.stringify(p.branches || []));
+      lines.push('errors=' + JSON.stringify(p.errors || []));
+      lines.push('gate=' + JSON.stringify(d.gate || null));
+    } else {
+      lines.push('（还没有解析结果）');
+    }
+    if (d.error) {
+      lines.push('');
+      lines.push('=== 错误 ===');
+      lines.push(String(d.error));
+    }
+    lines.push('');
+    lines.push('=== 用量 ===');
+    lines.push(JSON.stringify(d.usage || null, null, 2));
+    return lines.join('\n');
+  }
+
+  renderTurnData() {
+    var d = this.lastTurnData;
+    if (!d) {
+      this.el.turnMeta.textContent = '还没有发送过对话。';
+      this.el.turnBody.textContent = '还没有发送过对话。';
+      return;
+    }
+    this.el.turnMeta.innerHTML = '本轮：' + formatHrTime(d.at) + ' · 状态：' +
+      ({ sending: '发送中', ok: '已返回', error: '失败' }[d.status] || d.status) +
+      ' · 密钥不显示（API 密钥在请求头中，不在 body）';
+    this.el.turnBody.textContent = this.turnDataText();
+    this.el.turnBody.scrollTop = 0;
+  }
+
+  copyTurnData() {
+    var text = this.turnDataText();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('本轮真实数据已复制', 'ok'); });
+    } else {
+      toast('当前浏览器不支持复制', 'error');
+    }
+  }
+
+  exportChat() {
+    var lines = ['# AI 控制器 · 对话记录', '', '导出时间：' + new Date().toLocaleString(), ''];
+    this.messages.forEach(function (m) {
+      if (m.role === 'user') lines.push('## 我', '', m.text, '');
+      else if (m.role === 'assistant') {
+        lines.push('## AI', '', m.text || '（没有正文）', '');
+        if (m.record && m.record.ctrl) {
+          lines.push('> 控制：' + (m.record.ctrl.on ? ('强度 ' + m.record.ctrl.intensity + '%') : '停止') +
+            (m.record.gate ? ' · ' + m.record.gate.status : '') +
+            (m.record.hint ? ' · ' + m.record.hint : ''), '');
+        }
+        if (m.record && m.record.branches && m.record.branches.length) {
+          lines.push('> 选项：' + m.record.branches.join(' / '), '');
+        }
+      } else if (m.role === 'sys') lines.push('> ' + m.text, '');
+    });
+    var blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    var d = new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    a.download = 'ai-controler-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.md';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) { } }, 0);
+  }
+}
+
+function formatHrTime(ts) {
+  var d = new Date(ts);
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+    p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' +
+    String(d.getMilliseconds()).padStart(3, '0');
+}
+
+function escapeHtml(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
 /* ===== app.js ===== */
 
 (function () {
@@ -3624,6 +5583,7 @@ class RemoteSlavePage {
     else if (page === 'manual') new ManualPage();
     else if (page === 'remote-master') new RemoteMasterPage();
     else if (page === 'remote-slave') new RemoteSlavePage();
+    else if (page === 'ai') new AiPage();
   } catch (e) {
     console.error('page init failed', e);
     var d = document.createElement('div');

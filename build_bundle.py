@@ -30,6 +30,11 @@ ORDER = [
     "page-manual.js",
     "page-remote-master.js",
     "page-remote-slave.js",
+    "ai-store.js",
+    "ai-roles.js",
+    "ai-prompt.js",
+    "ai-llm.js",
+    "page-ai.js",
     "app.js",
 ]
 

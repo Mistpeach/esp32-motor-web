@@ -4,6 +4,7 @@ import { EditorPage } from './page-editor.js';
 import { ManualPage } from './page-manual.js';
 import { RemoteMasterPage } from './page-remote-master.js';
 import { RemoteSlavePage } from './page-remote-slave.js';
+import { AiPage } from './page-ai.js';
 
 (function () {
   'use strict';
@@ -17,6 +18,7 @@ import { RemoteSlavePage } from './page-remote-slave.js';
     else if (page === 'manual') new ManualPage();
     else if (page === 'remote-master') new RemoteMasterPage();
     else if (page === 'remote-slave') new RemoteSlavePage();
+    else if (page === 'ai') new AiPage();
   } catch (e) {
     console.error('page init failed', e);
     var d = document.createElement('div');

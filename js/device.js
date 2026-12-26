@@ -1,7 +1,7 @@
 import { DEFAULTS } from './config.js';
 import { createTransport } from './transport.js';
 import {
-  rateCmd, intensityCmd, stopCmd, haltCmd, pingCmd, capsCmd, estopCmd, clearEstopCmd,
+  rateCmd, intensityCmd, stopCmd, haltCmd, pingCmd, capsCmd, estopCmd, clearEstopCmd, statusCmd,
   parseLine, parseCapsText
 } from './protocol.js';
 import { clamp } from './util.js';
@@ -21,6 +21,9 @@ export class Device {
     };
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.estopLatched = false;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     this.lastPongMs = 0;
     this.onUpdate = null;
     this.onLog = null;
@@ -61,6 +64,7 @@ export class Device {
           self.lastSentSpm = 0;
           self.configPending = false;
           self.lastSentIntensity = -1;
+          self.estopLatched = false;
           try {
             localStorage.setItem('tcrate.lastConn', kind);
             if (kind === 'wifi' && opts) localStorage.setItem('tcrate.wsUrl', opts);
@@ -145,6 +149,12 @@ export class Device {
       this.configPending = false;
       if (this.onConfig) this.onConfig(line);
       this.emit();
+    } else if (p.type === 'status') {
+      var f = String(p.text || '').split(',');
+      this.currentSpm = parseFloat(f[1]) || 0;
+      this.targetSpm = parseFloat(f[2]) || 0;
+      this.estopLatched = f[5] === '1';
+      this.emit();
     } else if (p.type === 'limit') {
       this.log('设备限幅到 ' + p.spm + ' SPM', 'warn');
     } else if (p.type === 'error') {
@@ -217,6 +227,11 @@ export class Device {
     }
   }
 
+  requestStatus() {
+    if (!this.connected) return;
+    try { this.send(statusCmd()); } catch (e) { /* ignore */ }
+  }
+
   sendRate(spm, rampMs) {
     if (!this.connected) return false;
     var v = clamp(Number(spm) || 0, 0, this.caps.max);
@@ -237,6 +252,8 @@ export class Device {
   stop() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(stopCmd()); } catch (e) { /* ignore */ }
   }
@@ -244,6 +261,8 @@ export class Device {
   halt() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(haltCmd()); } catch (e) { /* ignore */ }
   }
@@ -251,11 +270,15 @@ export class Device {
   estop() {
     this.lastSentSpm = 0;
     this.lastSentIntensity = -1;
+    this.estopLatched = true;
+    this.currentSpm = 0;
+    this.targetSpm = 0;
     if (!this.connected) return;
     try { this.send(estopCmd()); } catch (e) { /* ignore */ }
   }
 
   clearEstop() {
+    this.estopLatched = false;
     if (!this.connected) return;
     try { this.send(clearEstopCmd()); } catch (e) { /* ignore */ }
   }

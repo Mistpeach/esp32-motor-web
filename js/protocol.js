@@ -19,6 +19,7 @@ export function haltCmd() { return 'H'; }
 export function pingCmd() { return 'P'; }
 export function capsCmd() { return 'C'; }
 export function infoCmd() { return 'I'; }
+export function statusCmd() { return '?'; }
 export function estopCmd() { return 'E'; }
 export function clearEstopCmd() { return 'X'; }
 export function testDutyCmd(percent) { return 'T' + Math.max(0, Math.min(100, Math.round(percent))); }
